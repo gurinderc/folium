@@ -1,0 +1,41 @@
+# Folium — Feature & Requirement Implementation Status
+
+Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
+
+## Features Implemented
+
+| Feature | Scope / Requirements | Status | Tests | Notes |
+|---|---|---|---|---|
+| **Feature 0** | Project Scaffold, Tauri 2 Skeleton & Tropical Theme (`ADR-001`..`ADR-011`, `Section 9`, `Section 14`) | Complete | `tests/app.test.tsx` (1/1 pass) | Warm sand, lagoon teal, palm green, hibiscus coral palette; distraction-free layout. |
+| **Feature 1** | Storage Abstraction, Core Models & Local Provider (`FR-003`, `FR-004`, `FR-005`) | Planned | — | — |
+| **Feature 2** | Google OAuth 2.0 PKCE Auth & Setup Guide (`FR-001`, `AT-001`, `AT-002`, `AT-011`) | Planned | — | — |
+| **Feature 3** | Google Drive API v3 & Folder Selection (`FR-002`, `FR-010`, `AT-003`, `AT-004`, `AT-015`) | Planned | — | — |
+| **Feature 4** | Library Browser, Folder Navigation & Auto-Save (`FR-003`..`FR-005`, `FR-013`) | Planned | — | — |
+| **Feature 5** | Lightweight Markdown Parser & Editor (`FR-007`) | Planned | — | — |
+| **Feature 6** | Image Upload, Gallery & Stable References (`FR-006`, `AT-005`, `AT-012`) | Planned | — | — |
+| **Feature 7** | Local Cache, Offline Read/Write & Restart Recovery (`FR-008`, `FR-009`, `AT-006`, `AT-007`, `AT-010`) | Planned | — | — |
+| **Feature 8** | Synchronisation Engine & Conflict Resolution (`FR-010`, `FR-011`, `AT-008`, `AT-009`, `AT-013`) | Planned | — | — |
+| **Feature 9** | Local Search & Indexing (`FR-012`, `AT-014`) | Planned | — | — |
+| **Feature 10** | Settings, Cache Management, Export & Optional Encryption (`FR-017`, `Section 10.4`) | Planned | — | — |
+
+## Functional Requirements Coverage
+
+| ID | Requirement | Status |
+|---|---|---|
+| FR-001 | Google account authentication | Planned |
+| FR-002 | Google Drive folder selection and initialisation | Planned |
+| FR-003 | Browse folders and files | Planned |
+| FR-004 | Create, read, update and delete TXT files | Planned |
+| FR-005 | Create, read, update and delete Markdown files | Planned |
+| FR-006 | Upload, view and delete images | Planned |
+| FR-007 | Basic Markdown editor | Planned |
+| FR-008 | Local file caching | Planned |
+| FR-009 | Offline read and write | Planned |
+| FR-010 | Google Drive synchronisation | Planned |
+| FR-011 | Synchronisation conflict detection | Planned |
+| FR-012 | Search notes | Planned |
+| FR-013 | Automatic saving | Planned |
+| FR-014 | Responsive web interface | In Progress |
+| FR-015 | Android application | Scaffolded (Tauri 2 config; requires Android SDK to compile) |
+| FR-016 | Windows desktop application | Scaffolded (Tauri 2 config; requires Windows host/SDK to compile) |
+| FR-017 | Application settings and storage management | Planned |
