@@ -46,6 +46,10 @@ function nowIso(): string {
 export class LocalFirstStorageService implements StorageProvider {
   constructor(private readonly local: LocalFileProvider) {}
 
+  getLocalProvider(): LocalFileProvider {
+    return this.local;
+  }
+
   async initialize(): Promise<void> {
     await this.local.initialize();
     const root = await this.local.getFolder(ROOT_FOLDER_ID);

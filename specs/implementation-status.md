@@ -13,7 +13,7 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | **Feature 4** | Library Browser, Folder Navigation & Auto-Save (`FR-003`..`FR-005`, `FR-013`) | Complete | `tests/library.test.tsx` (1/1 pass) | Responsive Library breadcrumbs, `.md`/`.txt`/folder CRUD, debounced & blur auto-saving editor. |
 | **Feature 5** | Lightweight Markdown Parser & Editor (`FR-007`) | Complete | `tests/markdown.test.tsx` (5/5 pass) | Safe AST parser (`#`..`####`, bold, italic, lists, checklists, sanitized links, images, blockquotes), Edit/Split/Read modes, toolbar, undo/redo, shortcuts. |
 | **Feature 6** | Image Upload, Gallery & Stable References (`FR-006`, `AT-005`, `AT-012`) | Complete | `tests/images.test.tsx` (4/4 pass) | JPEG/PNG/WebP original-byte upload, paste-image, `ImageGallery`, separate viewer modal, `folium-img://` + relative path resolution. |
-| **Feature 7** | Local Cache, Offline Read/Write & Restart Recovery (`FR-008`, `FR-009`, `AT-006`, `AT-007`, `AT-010`) | Planned | — | — |
+| **Feature 7** | Local Cache, Offline Read/Write & Restart Recovery (`FR-008`, `FR-009`, `AT-006`, `AT-007`, `AT-010`) | Complete | `tests/cache.test.ts` (3/3 pass) | `CacheManager` (3 cache strategies, referenced image caching, safe cache eviction, restart recovery), online/offline & pending indicators. |
 | **Feature 8** | Synchronisation Engine & Conflict Resolution (`FR-010`, `FR-011`, `AT-008`, `AT-009`, `AT-013`) | Planned | — | — |
 | **Feature 9** | Local Search & Indexing (`FR-012`, `AT-014`) | Planned | — | — |
 | **Feature 10** | Settings, Cache Management, Export & Optional Encryption (`FR-017`, `Section 10.4`) | Planned | — | — |
@@ -29,8 +29,8 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | FR-005 | Create, read, update and delete Markdown files | Complete |
 | FR-006 | Upload, view and delete images | Complete |
 | FR-007 | Basic Markdown editor | Complete |
-| FR-008 | Local file caching | Planned |
-| FR-009 | Offline read and write | Planned |
+| FR-008 | Local file caching | Complete |
+| FR-009 | Offline read and write | Complete |
 | FR-010 | Google Drive synchronisation | Planned |
 | FR-011 | Synchronisation conflict detection | Planned |
 | FR-012 | Search notes | Planned |

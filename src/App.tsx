@@ -2,30 +2,31 @@ import { useEffect, useMemo, useState } from 'react';
 import { AuthScreen } from './auth/AuthScreen';
 import { GoogleAuthProvider } from './auth/google-auth-provider';
 import type { AuthSession, DriveFolderRef, FileMetadata } from './core/models';
+import { isBrowserOnline, subscribeOnlineStatus } from './core/network';
 import { NoteEditor } from './editor/NoteEditor';
 import { DriveFolderSetup } from './library/DriveFolderSetup';
 import { LibraryView } from './library/LibraryView';
+import { CacheManager } from './storage/cache-manager';
 import { GoogleDriveProvider } from './storage/drive-provider';
 import { IndexedDbLocalProvider } from './storage/indexeddb-local-provider';
 import { MemoryLocalProvider } from './storage/memory-local-provider';
-import { ROOT_FOLDER_ID, StorageProvider } from './storage/providers';
+import { LocalFileProvider, ROOT_FOLDER_ID, StorageProvider } from './storage/providers';
 import { LocalFirstStorageService } from './storage/storage-service';
 
 type Screen = 'library' | 'settings';
 
 export interface AppProps {
   storageProvider?: StorageProvider;
+  localProvider?: LocalFileProvider;
 }
 
-function createDefaultStorage(): StorageProvider {
-  const local =
-    typeof indexedDB !== 'undefined'
-      ? new IndexedDbLocalProvider()
-      : new MemoryLocalProvider();
-  return new LocalFirstStorageService(local);
+function createDefaultLocalProvider(): LocalFileProvider {
+  return typeof indexedDB !== 'undefined'
+    ? new IndexedDbLocalProvider()
+    : new MemoryLocalProvider();
 }
 
-export function App({ storageProvider }: AppProps) {
+export function App({ storageProvider, localProvider }: AppProps) {
   const [screen, setScreen] = useState<Screen>('library');
   const [localOnlyMode, setLocalOnlyMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -34,6 +35,8 @@ export function App({ storageProvider }: AppProps) {
   const [currentFolderId, setCurrentFolderId] = useState<string>(ROOT_FOLDER_ID);
   const [selectedFile, setSelectedFile] = useState<FileMetadata | null>(null);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+  const [online, setOnline] = useState<boolean>(() => isBrowserOnline());
+  const [pendingCount, setPendingCount] = useState(0);
   const [insertImageRequest, setInsertImageRequest] = useState<{
     image: FileMetadata;
     seq: number;
@@ -44,9 +47,17 @@ export function App({ storageProvider }: AppProps) {
     revokeOnClose: boolean;
   } | null>(null);
 
+  const local = useMemo(() => {
+    if (localProvider) return localProvider;
+    if (storageProvider instanceof LocalFirstStorageService) {
+      return storageProvider.getLocalProvider();
+    }
+    return createDefaultLocalProvider();
+  }, [localProvider, storageProvider]);
+
   const storage = useMemo(
-    () => storageProvider ?? createDefaultStorage(),
-    [storageProvider],
+    () => storageProvider ?? new LocalFirstStorageService(local),
+    [storageProvider, local],
   );
 
   const authProvider = useMemo(() => {
@@ -62,17 +73,38 @@ export function App({ storageProvider }: AppProps) {
     [authProvider],
   );
 
+  const cacheManager = useMemo(
+    () => new CacheManager(local, driveProvider),
+    [local, driveProvider],
+  );
+
   const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
+
+  useEffect(() => subscribeOnlineStatus(setOnline), []);
 
   useEffect(() => {
     let active = true;
-    storage.initialize().then(() => {
-      if (active) setStorageReady(true);
+    storage
+      .initialize()
+      .then(() => cacheManager.recoverInterruptedOperations())
+      .then(() => {
+        if (active) setStorageReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [storage, cacheManager]);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    let active = true;
+    local.listPendingOperations().then((ops) => {
+      if (active) setPendingCount(ops.length);
     });
     return () => {
       active = false;
     };
-  }, [storage]);
+  }, [local, storageReady, libraryRefreshToken]);
 
   useEffect(() => {
     const unsubscribe = authProvider.subscribe(setSession);
@@ -143,6 +175,14 @@ export function App({ storageProvider }: AppProps) {
 
         {isUnlocked && (
           <nav className="app-nav" aria-label="Primary navigation">
+            {!online && (
+              <span className="status-pill status-pill--pending">Offline</span>
+            )}
+            {pendingCount > 0 && (
+              <span className="status-pill status-pill--pending">
+                {pendingCount} pending sync
+              </span>
+            )}
             <span
               className={`status-pill ${
                 session.authenticated ? 'status-pill--synced' : 'status-pill--pending'
