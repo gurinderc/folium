@@ -1,17 +1,44 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AuthScreen } from './auth/AuthScreen';
 import { GoogleAuthProvider } from './auth/google-auth-provider';
-import type { AuthSession, DriveFolderRef } from './core/models';
+import type { AuthSession, DriveFolderRef, FileMetadata } from './core/models';
+import { NoteEditor } from './editor/NoteEditor';
 import { DriveFolderSetup } from './library/DriveFolderSetup';
+import { LibraryView } from './library/LibraryView';
 import { GoogleDriveProvider } from './storage/drive-provider';
+import { IndexedDbLocalProvider } from './storage/indexeddb-local-provider';
+import { MemoryLocalProvider } from './storage/memory-local-provider';
+import { ROOT_FOLDER_ID, StorageProvider } from './storage/providers';
+import { LocalFirstStorageService } from './storage/storage-service';
 
 type Screen = 'library' | 'settings';
 
-export function App() {
+export interface AppProps {
+  storageProvider?: StorageProvider;
+}
+
+function createDefaultStorage(): StorageProvider {
+  const local =
+    typeof indexedDB !== 'undefined'
+      ? new IndexedDbLocalProvider()
+      : new MemoryLocalProvider();
+  return new LocalFirstStorageService(local);
+}
+
+export function App({ storageProvider }: AppProps) {
   const [screen, setScreen] = useState<Screen>('library');
   const [localOnlyMode, setLocalOnlyMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [selectedDriveFolder, setSelectedDriveFolder] = useState<DriveFolderRef | null>(null);
+  const [storageReady, setStorageReady] = useState(false);
+  const [currentFolderId, setCurrentFolderId] = useState<string>(ROOT_FOLDER_ID);
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+
+  const storage = useMemo(
+    () => storageProvider ?? createDefaultStorage(),
+    [storageProvider],
+  );
 
   const authProvider = useMemo(() => {
     const clientId =
@@ -27,6 +54,16 @@ export function App() {
   );
 
   const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
+
+  useEffect(() => {
+    let active = true;
+    storage.initialize().then(() => {
+      if (active) setStorageReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [storage]);
 
   useEffect(() => {
     const unsubscribe = authProvider.subscribe(setSession);
@@ -62,6 +99,10 @@ export function App() {
     setSelectedDriveFolder(null);
     setLocalOnlyMode(false);
     setScreen('library');
+  };
+
+  const handleOpenFile = (file: FileMetadata) => {
+    setSelectedFileId(file.id);
   };
 
   return (
@@ -109,19 +150,60 @@ export function App() {
             errorMessage={authError}
           />
         ) : screen === 'library' ? (
-          <section style={{ padding: '24px', maxWidth: '720px', width: '100%' }}>
-            <h1 style={{ marginTop: 0, fontSize: '20px' }}>Library</h1>
-            {session.authenticated && !selectedDriveFolder && (
-              <DriveFolderSetup
-                driveProvider={driveProvider}
-                selectedFolder={selectedDriveFolder}
-                onSelectFolder={setSelectedDriveFolder}
+          !storageReady ? (
+            <div style={{ padding: '24px', color: 'var(--text-secondary)' }}>
+              Initialising local storage...
+            </div>
+          ) : (
+            <div
+              className={`workspace-grid ${
+                selectedFileId ? 'workspace-grid--editing' : 'workspace-grid--browsing'
+              }`}
+            >
+              <LibraryView
+                storage={storage}
+                currentFolderId={currentFolderId}
+                selectedFileId={selectedFileId}
+                refreshToken={libraryRefreshToken}
+                onNavigateFolder={(folderId) => {
+                  setCurrentFolderId(folderId);
+                  setSelectedFileId(null);
+                }}
+                onOpenFile={handleOpenFile}
+                onFileDeleted={(deletedId) => {
+                  if (selectedFileId === deletedId) {
+                    setSelectedFileId(null);
+                  }
+                }}
               />
-            )}
-            <p style={{ color: 'var(--text-secondary)' }}>
-              Your notes. Your files. Your space.
-            </p>
-          </section>
+
+              {selectedFileId ? (
+                <NoteEditor
+                  storage={storage}
+                  fileId={selectedFileId}
+                  onBack={() => setSelectedFileId(null)}
+                  onDocumentSaved={() => setLibraryRefreshToken((n) => n + 1)}
+                />
+              ) : (
+                <section
+                  className="editor-pane"
+                  style={{ padding: '28px', color: 'var(--text-secondary)' }}
+                >
+                  {session.authenticated && !selectedDriveFolder && (
+                    <DriveFolderSetup
+                      driveProvider={driveProvider}
+                      selectedFolder={selectedDriveFolder}
+                      onSelectFolder={setSelectedDriveFolder}
+                    />
+                  )}
+                  <p style={{ marginTop: 0 }}>
+                    Select a note from the library or create a new <code>.md</code> or{' '}
+                    <code>.txt</code> document to start writing.
+                  </p>
+                </section>
+              )}
+            </div>
+          )
         ) : (
           <section style={{ padding: '24px', maxWidth: '720px', width: '100%' }}>
             <h1 style={{ marginTop: 0, fontSize: '20px' }}>Settings</h1>
