@@ -7,7 +7,7 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | Feature | Scope / Requirements | Status | Tests | Notes |
 |---|---|---|---|---|
 | **Feature 0** | Project Scaffold, Tauri 2 Skeleton & Tropical Theme (`ADR-001`..`ADR-011`, `Section 9`, `Section 14`) | Complete | `tests/app.test.tsx` (1/1 pass) | Warm sand, lagoon teal, palm green, hibiscus coral palette; distraction-free layout. |
-| **Feature 1** | Storage Abstraction, Core Models & Local Provider (`FR-003`, `FR-004`, `FR-005`) | Planned | — | — |
+| **Feature 1** | Storage Abstraction, Core Models & Local Provider (`FR-003`, `FR-004`, `FR-005`) | Complete | `tests/storage.test.ts` (7/7 pass) | Models, filename/MIME validation, `MemoryLocalProvider`, `IndexedDbLocalProvider`, `LocalFirstStorageService`. |
 | **Feature 2** | Google OAuth 2.0 PKCE Auth & Setup Guide (`FR-001`, `AT-001`, `AT-002`, `AT-011`) | Planned | — | — |
 | **Feature 3** | Google Drive API v3 & Folder Selection (`FR-002`, `FR-010`, `AT-003`, `AT-004`, `AT-015`) | Planned | — | — |
 | **Feature 4** | Library Browser, Folder Navigation & Auto-Save (`FR-003`..`FR-005`, `FR-013`) | Planned | — | — |
