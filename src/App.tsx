@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AuthScreen } from './auth/AuthScreen';
 import { GoogleAuthProvider } from './auth/google-auth-provider';
-import type { AuthSession } from './core/models';
+import type { AuthSession, DriveFolderRef } from './core/models';
+import { DriveFolderSetup } from './library/DriveFolderSetup';
+import { GoogleDriveProvider } from './storage/drive-provider';
 
 type Screen = 'library' | 'settings';
 
@@ -9,6 +11,7 @@ export function App() {
   const [screen, setScreen] = useState<Screen>('library');
   const [localOnlyMode, setLocalOnlyMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [selectedDriveFolder, setSelectedDriveFolder] = useState<DriveFolderRef | null>(null);
 
   const authProvider = useMemo(() => {
     const clientId =
@@ -17,6 +20,11 @@ export function App() {
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:1420';
     return new GoogleAuthProvider({ clientId, redirectUri });
   }, []);
+
+  const driveProvider = useMemo(
+    () => new GoogleDriveProvider(authProvider),
+    [authProvider],
+  );
 
   const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
 
@@ -44,12 +52,14 @@ export function App() {
 
   const handleLogout = async () => {
     await authProvider.logout();
+    setSelectedDriveFolder(null);
     setLocalOnlyMode(false);
     setScreen('library');
   };
 
   const handleRevoke = async () => {
     await authProvider.revokeAccess();
+    setSelectedDriveFolder(null);
     setLocalOnlyMode(false);
     setScreen('library');
   };
@@ -99,8 +109,15 @@ export function App() {
             errorMessage={authError}
           />
         ) : screen === 'library' ? (
-          <section style={{ padding: '24px', maxWidth: '720px' }}>
+          <section style={{ padding: '24px', maxWidth: '720px', width: '100%' }}>
             <h1 style={{ marginTop: 0, fontSize: '20px' }}>Library</h1>
+            {session.authenticated && !selectedDriveFolder && (
+              <DriveFolderSetup
+                driveProvider={driveProvider}
+                selectedFolder={selectedDriveFolder}
+                onSelectFolder={setSelectedDriveFolder}
+              />
+            )}
             <p style={{ color: 'var(--text-secondary)' }}>
               Your notes. Your files. Your space.
             </p>
@@ -108,6 +125,13 @@ export function App() {
         ) : (
           <section style={{ padding: '24px', maxWidth: '720px', width: '100%' }}>
             <h1 style={{ marginTop: 0, fontSize: '20px' }}>Settings</h1>
+            {session.authenticated && (
+              <DriveFolderSetup
+                driveProvider={driveProvider}
+                selectedFolder={selectedDriveFolder}
+                onSelectFolder={setSelectedDriveFolder}
+              />
+            )}
             <div
               style={{
                 padding: '16px',
