@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AuthScreen } from './auth/AuthScreen';
 import { GoogleAuthProvider } from './auth/google-auth-provider';
-import type { AuthSession, DriveFolderRef, FileMetadata } from './core/models';
+import type {
+  AuthSession,
+  ConflictCopy,
+  DriveFolderRef,
+  FileMetadata,
+} from './core/models';
 import { isBrowserOnline, subscribeOnlineStatus } from './core/network';
+import { ConflictResolutionChoice, SyncEngine } from './core/sync/sync-engine';
 import { NoteEditor } from './editor/NoteEditor';
 import { DriveFolderSetup } from './library/DriveFolderSetup';
 import { LibraryView } from './library/LibraryView';
@@ -12,6 +18,7 @@ import { IndexedDbLocalProvider } from './storage/indexeddb-local-provider';
 import { MemoryLocalProvider } from './storage/memory-local-provider';
 import { LocalFileProvider, ROOT_FOLDER_ID, StorageProvider } from './storage/providers';
 import { LocalFirstStorageService } from './storage/storage-service';
+import { ConflictResolver } from './sync/ConflictResolver';
 
 type Screen = 'library' | 'settings';
 
@@ -37,6 +44,8 @@ export function App({ storageProvider, localProvider }: AppProps) {
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
   const [online, setOnline] = useState<boolean>(() => isBrowserOnline());
   const [pendingCount, setPendingCount] = useState(0);
+  const [conflicts, setConflicts] = useState<ConflictCopy[]>([]);
+  const [syncing, setSyncing] = useState(false);
   const [insertImageRequest, setInsertImageRequest] = useState<{
     image: FileMetadata;
     seq: number;
@@ -78,6 +87,17 @@ export function App({ storageProvider, localProvider }: AppProps) {
     [local, driveProvider],
   );
 
+  const syncEngine = useMemo(
+    () =>
+      new SyncEngine({
+        local,
+        drive: driveProvider,
+        getRootDriveFolderId: () => selectedDriveFolder?.id ?? null,
+        isOnlineFn: () => online,
+      }),
+    [local, driveProvider, selectedDriveFolder, online],
+  );
+
   const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
 
   useEffect(() => subscribeOnlineStatus(setOnline), []);
@@ -95,16 +115,40 @@ export function App({ storageProvider, localProvider }: AppProps) {
     };
   }, [storage, cacheManager]);
 
-  useEffect(() => {
+  const refreshSyncIndicators = useCallback(async () => {
     if (!storageReady) return;
-    let active = true;
-    local.listPendingOperations().then((ops) => {
-      if (active) setPendingCount(ops.length);
-    });
-    return () => {
-      active = false;
-    };
-  }, [local, storageReady, libraryRefreshToken]);
+    const [ops, conflictList] = await Promise.all([
+      local.listPendingOperations(),
+      local.listConflicts(),
+    ]);
+    setPendingCount(ops.length);
+    setConflicts(conflictList);
+  }, [local, storageReady]);
+
+  useEffect(() => {
+    void refreshSyncIndicators();
+  }, [refreshSyncIndicators, libraryRefreshToken]);
+
+  const handleSyncNow = useCallback(async () => {
+    if (!session.authenticated || !selectedDriveFolder || !online || syncing) return;
+    setSyncing(true);
+    try {
+      await syncEngine.syncNow();
+      setLibraryRefreshToken((n) => n + 1);
+      await refreshSyncIndicators();
+    } finally {
+      setSyncing(false);
+    }
+  }, [session.authenticated, selectedDriveFolder, online, syncing, syncEngine, refreshSyncIndicators]);
+
+  const handleResolveConflict = async (
+    conflictId: string,
+    choice: ConflictResolutionChoice,
+  ) => {
+    await syncEngine.resolveConflict(conflictId, choice);
+    setLibraryRefreshToken((n) => n + 1);
+    await refreshSyncIndicators();
+  };
 
   useEffect(() => {
     const unsubscribe = authProvider.subscribe(setSession);
@@ -183,6 +227,21 @@ export function App({ storageProvider, localProvider }: AppProps) {
                 {pendingCount} pending sync
               </span>
             )}
+            {conflicts.length > 0 && (
+              <span className="status-pill status-pill--conflict">
+                {conflicts.length} conflict{conflicts.length === 1 ? '' : 's'}
+              </span>
+            )}
+            {session.authenticated && selectedDriveFolder && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!online || syncing}
+                onClick={() => void handleSyncNow()}
+              >
+                {syncing ? 'Syncing...' : 'Sync Now'}
+              </button>
+            )}
             <span
               className={`status-pill ${
                 session.authenticated ? 'status-pill--synced' : 'status-pill--pending'
@@ -210,7 +269,11 @@ export function App({ storageProvider, localProvider }: AppProps) {
         )}
       </header>
 
-      <main className="app-main">
+      <main className="app-main" style={{ flexDirection: 'column' }}>
+        {isUnlocked && conflicts.length > 0 && (
+          <ConflictResolver conflicts={conflicts} onResolve={handleResolveConflict} />
+        )}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         {!isUnlocked ? (
           <AuthScreen
             authProvider={authProvider}
@@ -347,6 +410,7 @@ export function App({ storageProvider, localProvider }: AppProps) {
             </div>
           </section>
         )}
+        </div>
       </main>
 
       {viewerImage && (
