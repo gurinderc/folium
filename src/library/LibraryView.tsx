@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { FileMetadata, FolderEntry } from '@core/models';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { FileKind, FileMetadata, FolderEntry } from '@core/models';
+import { SearchIndex } from '@core/search/search-index';
 import { ROOT_FOLDER_ID, StorageProvider } from '@storage/providers';
+import { LocalFirstStorageService } from '@storage/storage-service';
 import { ImageGallery } from './ImageGallery';
 
 interface LibraryViewProps {
@@ -30,10 +32,15 @@ export function LibraryView({
   onOpenImageModal,
   onRefreshRequested,
 }: LibraryViewProps) {
-  const [tab, setTab] = useState<'files' | 'images'>('files');
+  const [tab, setTab] = useState<'files' | 'images' | 'recent'>('files');
   const [folders, setFolders] = useState<FolderEntry[]>([]);
   const [files, setFiles] = useState<FileMetadata[]>([]);
   const [allFolders, setAllFolders] = useState<FolderEntry[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<FileKind | 'all'>('all');
+  const [folderScope, setFolderScope] = useState<'all' | 'current'>('all');
+  const [indexVersion, setIndexVersion] = useState(0);
+  const searchIndex = useMemo(() => new SearchIndex(), []);
   const [createKind, setCreateKind] = useState<'markdown' | 'text' | 'folder' | null>(
     null,
   );
@@ -46,17 +53,47 @@ export function LibraryView({
   const loadCurrentFolder = useCallback(async () => {
     setError(null);
     try {
-      const [listing, folderList] = await Promise.all([
+      const [listing, folderList, allFiles] = await Promise.all([
         storage.listFolder(currentFolderId),
         storage.listAllFolders(),
+        storage.listAllFiles(),
       ]);
       setFolders(listing.folders);
       setFiles(listing.files);
       setAllFolders(folderList);
+
+      if (storage instanceof LocalFirstStorageService) {
+        await searchIndex.rebuildFromLocal(storage.getLocalProvider());
+      } else {
+        searchIndex.clear();
+        for (const f of allFiles) {
+          let content = '';
+          if (f.kind !== 'image') {
+            try {
+              content = (await storage.readTextDocument(f.id)).content;
+            } catch {
+              content = '';
+            }
+          }
+          searchIndex.upsert(f, content);
+        }
+      }
+      setIndexVersion((v) => v + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load folder.');
     }
-  }, [storage, currentFolderId]);
+  }, [storage, currentFolderId, searchIndex]);
+
+  const isSearching = searchQuery.trim().length > 0 || typeFilter !== 'all';
+  const searchResults = useMemo(() => {
+    void indexVersion;
+    if (!isSearching && tab !== 'recent') return [];
+    return searchIndex.search({
+      query: searchQuery,
+      kind: typeFilter,
+      folderId: tab === 'recent' ? 'all' : folderScope === 'current' ? currentFolderId : 'all',
+    });
+  }, [searchIndex, indexVersion, isSearching, tab, searchQuery, typeFilter, folderScope, currentFolderId]);
 
   useEffect(() => {
     void loadCurrentFolder();
@@ -172,8 +209,73 @@ export function LibraryView({
             >
               Images
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'recent'}
+              className={`btn btn-sm ${tab === 'recent' ? 'btn-primary' : ''}`}
+              onClick={() => setTab('recent')}
+            >
+              Recent
+            </button>
           </div>
         </div>
+
+        {tab !== 'images' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <input
+              aria-label="Search notes"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search titles and contents..."
+              style={{
+                width: '100%',
+                padding: '6px 8px',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border-strong)',
+                background: 'var(--bg-surface)',
+                fontSize: '13px',
+              }}
+            />
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <select
+                aria-label="Filter by file type"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as FileKind | 'all')}
+                style={{
+                  padding: '4px 6px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-surface)',
+                  fontSize: '12px',
+                }}
+              >
+                <option value="all">All types</option>
+                <option value="markdown">Markdown (.md)</option>
+                <option value="text">Text (.txt)</option>
+                <option value="image">Images</option>
+              </select>
+              {tab === 'files' && (
+                <select
+                  aria-label="Filter by folder scope"
+                  value={folderScope}
+                  onChange={(e) => setFolderScope(e.target.value as 'all' | 'current')}
+                  style={{
+                    padding: '4px 6px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-surface)',
+                    fontSize: '12px',
+                  }}
+                >
+                  <option value="all">All folders</option>
+                  <option value="current">Current folder</option>
+                </select>
+              )}
+            </div>
+          </div>
+        )}
 
         {tab === 'files' && (
           <>
@@ -308,6 +410,44 @@ export function LibraryView({
             void loadCurrentFolder();
           }}
         />
+      ) : isSearching || tab === 'recent' ? (
+        <div className="library-list" aria-label="Search Results">
+          {searchResults.length === 0 ? (
+            <p style={{ padding: '16px 8px', margin: 0, color: 'var(--text-muted)', fontSize: '13px' }}>
+              No matching notes found.
+            </p>
+          ) : (
+            searchResults.map(({ metadata, snippet }) => (
+              <div
+                key={metadata.id}
+                className={`library-item ${
+                  selectedFileId === metadata.id ? 'library-item--active' : ''
+                }`}
+                style={{ flexDirection: 'column', alignItems: 'stretch', gap: '4px' }}
+              >
+                <button
+                  type="button"
+                  className="library-item-main"
+                  onClick={() => onOpenFile(metadata)}
+                >
+                  <span className="type-badge">
+                    {metadata.kind === 'markdown'
+                      ? 'MD'
+                      : metadata.kind === 'text'
+                        ? 'TXT'
+                        : 'IMG'}
+                  </span>
+                  <span className="library-item-name">{metadata.name}</span>
+                </button>
+                {snippet && (
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)', paddingLeft: '2px' }}>
+                    {snippet}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       ) : (
         <div className="library-list">
           {folders.map((folder) => (
