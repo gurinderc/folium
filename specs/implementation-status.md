@@ -12,7 +12,7 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | **Feature 3** | Google Drive API v3 & Folder Selection (`FR-002`, `FR-010`, `AT-003`, `AT-004`, `AT-015`) | Complete | `tests/drive.test.ts` (3/3 pass) | `GoogleDriveProvider` (multipart upload, metadata, revisions, trash), `DriveFolderSetup` UI. |
 | **Feature 4** | Library Browser, Folder Navigation & Auto-Save (`FR-003`..`FR-005`, `FR-013`) | Complete | `tests/library.test.tsx` (1/1 pass) | Responsive Library breadcrumbs, `.md`/`.txt`/folder CRUD, debounced & blur auto-saving editor. |
 | **Feature 5** | Lightweight Markdown Parser & Editor (`FR-007`) | Complete | `tests/markdown.test.tsx` (5/5 pass) | Safe AST parser (`#`..`####`, bold, italic, lists, checklists, sanitized links, images, blockquotes), Edit/Split/Read modes, toolbar, undo/redo, shortcuts. |
-| **Feature 6** | Image Upload, Gallery & Stable References (`FR-006`, `AT-005`, `AT-012`) | Planned | — | — |
+| **Feature 6** | Image Upload, Gallery & Stable References (`FR-006`, `AT-005`, `AT-012`) | Complete | `tests/images.test.tsx` (4/4 pass) | JPEG/PNG/WebP original-byte upload, paste-image, `ImageGallery`, separate viewer modal, `folium-img://` + relative path resolution. |
 | **Feature 7** | Local Cache, Offline Read/Write & Restart Recovery (`FR-008`, `FR-009`, `AT-006`, `AT-007`, `AT-010`) | Planned | — | — |
 | **Feature 8** | Synchronisation Engine & Conflict Resolution (`FR-010`, `FR-011`, `AT-008`, `AT-009`, `AT-013`) | Planned | — | — |
 | **Feature 9** | Local Search & Indexing (`FR-012`, `AT-014`) | Planned | — | — |
@@ -27,7 +27,7 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | FR-003 | Browse folders and files | Complete |
 | FR-004 | Create, read, update and delete TXT files | Complete |
 | FR-005 | Create, read, update and delete Markdown files | Complete |
-| FR-006 | Upload, view and delete images | Planned |
+| FR-006 | Upload, view and delete images | Complete |
 | FR-007 | Basic Markdown editor | Complete |
 | FR-008 | Local file caching | Planned |
 | FR-009 | Offline read and write | Planned |

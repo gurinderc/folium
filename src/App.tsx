@@ -32,8 +32,17 @@ export function App({ storageProvider }: AppProps) {
   const [selectedDriveFolder, setSelectedDriveFolder] = useState<DriveFolderRef | null>(null);
   const [storageReady, setStorageReady] = useState(false);
   const [currentFolderId, setCurrentFolderId] = useState<string>(ROOT_FOLDER_ID);
-  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [selectedFile, setSelectedFile] = useState<FileMetadata | null>(null);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+  const [insertImageRequest, setInsertImageRequest] = useState<{
+    image: FileMetadata;
+    seq: number;
+  } | null>(null);
+  const [viewerImage, setViewerImage] = useState<{
+    title: string;
+    url: string;
+    revokeOnClose: boolean;
+  } | null>(null);
 
   const storage = useMemo(
     () => storageProvider ?? createDefaultStorage(),
@@ -101,8 +110,27 @@ export function App({ storageProvider }: AppProps) {
     setScreen('library');
   };
 
-  const handleOpenFile = (file: FileMetadata) => {
-    setSelectedFileId(file.id);
+  const closeViewer = () => {
+    if (viewerImage?.revokeOnClose) {
+      URL.revokeObjectURL(viewerImage.url);
+    }
+    setViewerImage(null);
+  };
+
+  const handleOpenFile = async (file: FileMetadata) => {
+    if (file.kind === 'image') {
+      try {
+        const asset = await storage.readBinaryAsset(file.id);
+        const url = URL.createObjectURL(
+          new Blob([asset.data as unknown as BlobPart], { type: file.mimeType }),
+        );
+        setViewerImage({ title: file.name, url, revokeOnClose: true });
+      } catch {
+        // Not cached locally.
+      }
+      return;
+    }
+    setSelectedFile(file);
   };
 
   return (
@@ -157,32 +185,52 @@ export function App({ storageProvider }: AppProps) {
           ) : (
             <div
               className={`workspace-grid ${
-                selectedFileId ? 'workspace-grid--editing' : 'workspace-grid--browsing'
+                selectedFile ? 'workspace-grid--editing' : 'workspace-grid--browsing'
               }`}
             >
               <LibraryView
                 storage={storage}
                 currentFolderId={currentFolderId}
-                selectedFileId={selectedFileId}
+                selectedFileId={selectedFile?.id ?? null}
+                canInsertImageIntoNote={selectedFile?.kind === 'markdown'}
                 refreshToken={libraryRefreshToken}
                 onNavigateFolder={(folderId) => {
                   setCurrentFolderId(folderId);
-                  setSelectedFileId(null);
+                  setSelectedFile(null);
                 }}
-                onOpenFile={handleOpenFile}
+                onOpenFile={(file) => void handleOpenFile(file)}
                 onFileDeleted={(deletedId) => {
-                  if (selectedFileId === deletedId) {
-                    setSelectedFileId(null);
+                  if (selectedFile?.id === deletedId) {
+                    setSelectedFile(null);
                   }
                 }}
+                onInsertImage={(image) =>
+                  setInsertImageRequest((prev) => ({
+                    image,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }))
+                }
+                onOpenImageModal={(image, url) =>
+                  setViewerImage({ title: image.name, url, revokeOnClose: false })
+                }
+                onRefreshRequested={() => setLibraryRefreshToken((n) => n + 1)}
               />
 
-              {selectedFileId ? (
+              {selectedFile ? (
                 <NoteEditor
                   storage={storage}
-                  fileId={selectedFileId}
-                  onBack={() => setSelectedFileId(null)}
-                  onDocumentSaved={() => setLibraryRefreshToken((n) => n + 1)}
+                  fileId={selectedFile.id}
+                  refreshToken={libraryRefreshToken}
+                  insertImageRequest={insertImageRequest}
+                  onBack={() => setSelectedFile(null)}
+                  onDocumentSaved={(meta) => {
+                    setSelectedFile(meta);
+                    setLibraryRefreshToken((n) => n + 1);
+                  }}
+                  onAssetsChanged={() => setLibraryRefreshToken((n) => n + 1)}
+                  onOpenImage={(src, alt) =>
+                    setViewerImage({ title: alt || 'Image', url: src, revokeOnClose: false })
+                  }
                 />
               ) : (
                 <section
@@ -260,6 +308,61 @@ export function App({ storageProvider }: AppProps) {
           </section>
         )}
       </main>
+
+      {viewerImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Image viewer: ${viewerImage.title}`}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(22, 46, 37, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '24px',
+            zIndex: 50,
+          }}
+        >
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              borderRadius: 'var(--radius-md)',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '90vw',
+              maxHeight: '90vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                padding: '10px 14px',
+                borderBottom: '1px solid var(--border-subtle)',
+                background: 'var(--bg-sidebar)',
+              }}
+            >
+              <strong>{viewerImage.title}</strong>
+              <button type="button" className="btn btn-sm" onClick={closeViewer}>
+                Close
+              </button>
+            </div>
+            <div style={{ padding: '16px', overflow: 'auto', textAlign: 'center' }}>
+              <img
+                src={viewerImage.url}
+                alt={viewerImage.title}
+                style={{ maxWidth: '100%', maxHeight: '72vh' }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

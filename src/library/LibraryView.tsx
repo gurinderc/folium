@@ -1,26 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FileMetadata, FolderEntry } from '@core/models';
 import { ROOT_FOLDER_ID, StorageProvider } from '@storage/providers';
+import { ImageGallery } from './ImageGallery';
 
 interface LibraryViewProps {
   storage: StorageProvider;
   currentFolderId: string;
   selectedFileId: string | null;
+  canInsertImageIntoNote: boolean;
   refreshToken: number;
   onNavigateFolder: (folderId: string) => void;
   onOpenFile: (file: FileMetadata) => void;
   onFileDeleted: (fileId: string) => void;
+  onInsertImage: (image: FileMetadata) => void;
+  onOpenImageModal: (image: FileMetadata, url: string) => void;
+  onRefreshRequested: () => void;
 }
 
 export function LibraryView({
   storage,
   currentFolderId,
   selectedFileId,
+  canInsertImageIntoNote,
   refreshToken,
   onNavigateFolder,
   onOpenFile,
   onFileDeleted,
+  onInsertImage,
+  onOpenImageModal,
+  onRefreshRequested,
 }: LibraryViewProps) {
+  const [tab, setTab] = useState<'files' | 'images'>('files');
   const [folders, setFolders] = useState<FolderEntry[]>([]);
   const [files, setFiles] = useState<FileMetadata[]>([]);
   const [allFolders, setAllFolders] = useState<FolderEntry[]>([]);
@@ -143,105 +153,130 @@ export function LibraryView({
           }}
         >
           <h1 style={{ margin: 0, fontSize: '16px' }}>Library</h1>
-          <div style={{ display: 'flex', gap: '4px' }}>
+          <div role="tablist" aria-label="Library sections" style={{ display: 'flex', gap: '4px' }}>
             <button
               type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => {
-                setCreateKind('markdown');
-                setNewName('');
-              }}
+              role="tab"
+              aria-selected={tab === 'files'}
+              className={`btn btn-sm ${tab === 'files' ? 'btn-primary' : ''}`}
+              onClick={() => setTab('files')}
             >
-              + .md
+              Files
             </button>
             <button
               type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setCreateKind('text');
-                setNewName('');
-              }}
+              role="tab"
+              aria-selected={tab === 'images'}
+              className={`btn btn-sm ${tab === 'images' ? 'btn-primary' : ''}`}
+              onClick={() => setTab('images')}
             >
-              + .txt
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setCreateKind('folder');
-                setNewName('');
-              }}
-            >
-              + Folder
+              Images
             </button>
           </div>
         </div>
 
-        <nav aria-label="Folder path" style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-          {breadcrumbs.length === 0 ? (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onNavigateFolder(ROOT_FOLDER_ID)}
-            >
-              MyNotes
-            </button>
-          ) : (
-            breadcrumbs.map((crumb, idx) => (
-              <span
-                key={crumb.id}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+        {tab === 'files' && (
+          <>
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setCreateKind('markdown');
+                  setNewName('');
+                }}
               >
-                {idx > 0 && <span style={{ color: 'var(--text-muted)' }}>/</span>}
+                + .md
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCreateKind('text');
+                  setNewName('');
+                }}
+              >
+                + .txt
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCreateKind('folder');
+                  setNewName('');
+                }}
+              >
+                + Folder
+              </button>
+            </div>
+
+            <nav aria-label="Folder path" style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+              {breadcrumbs.length === 0 ? (
                 <button
                   type="button"
                   className="btn btn-sm"
-                  disabled={crumb.id === currentFolderId}
-                  onClick={() => onNavigateFolder(crumb.id)}
+                  onClick={() => onNavigateFolder(ROOT_FOLDER_ID)}
                 >
-                  {crumb.name}
+                  MyNotes
                 </button>
-              </span>
-            ))
-          )}
-        </nav>
+              ) : (
+                breadcrumbs.map((crumb, idx) => (
+                  <span
+                    key={crumb.id}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    {idx > 0 && <span style={{ color: 'var(--text-muted)' }}>/</span>}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={crumb.id === currentFolderId}
+                      onClick={() => onNavigateFolder(crumb.id)}
+                    >
+                      {crumb.name}
+                    </button>
+                  </span>
+                ))
+              )}
+            </nav>
 
-        {createKind && (
-          <form onSubmit={handleCreateSubmit} style={{ display: 'flex', gap: '6px' }}>
-            <input
-              aria-label={`New ${createKind} name`}
-              type="text"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={
-                createKind === 'folder'
-                  ? 'Folder name'
-                  : createKind === 'markdown'
-                    ? 'Note title (.md)'
-                    : 'Note title (.txt)'
-              }
-              autoFocus
-              style={{
-                flex: 1,
-                minWidth: 0,
-                padding: '5px 8px',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border-strong)',
-                background: 'var(--bg-surface)',
-                fontSize: '13px',
-              }}
-            />
-            <button type="submit" className="btn btn-primary btn-sm">
-              Create
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setCreateKind(null)}
-            >
-              Cancel
-            </button>
-          </form>
+            {createKind && (
+              <form onSubmit={handleCreateSubmit} style={{ display: 'flex', gap: '6px' }}>
+                <input
+                  aria-label={`New ${createKind} name`}
+                  type="text"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder={
+                    createKind === 'folder'
+                      ? 'Folder name'
+                      : createKind === 'markdown'
+                        ? 'Note title (.md)'
+                        : 'Note title (.txt)'
+                  }
+                  autoFocus
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '5px 8px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-strong)',
+                    background: 'var(--bg-surface)',
+                    fontSize: '13px',
+                  }}
+                />
+                <button type="submit" className="btn btn-primary btn-sm">
+                  Create
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setCreateKind(null)}
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
+          </>
         )}
 
         {error && (
@@ -261,167 +296,181 @@ export function LibraryView({
         )}
       </div>
 
-      <div className="library-list">
-        {folders.map((folder) => (
-          <div key={folder.id} className="library-item">
-            {renamingId === folder.id && renameKind === 'folder' ? (
-              <form
-                onSubmit={handleRenameSubmit}
-                style={{ display: 'flex', gap: '4px', width: '100%' }}
-              >
-                <input
-                  aria-label="Rename folder"
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  autoFocus
-                  style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '13px' }}
-                />
-                <button type="submit" className="btn btn-primary btn-sm">
-                  Save
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setRenamingId(null)}
+      {tab === 'images' ? (
+        <ImageGallery
+          storage={storage}
+          refreshToken={refreshToken}
+          canInsertIntoActiveNote={canInsertImageIntoNote}
+          onInsertImage={onInsertImage}
+          onOpenImageModal={onOpenImageModal}
+          onImagesChanged={() => {
+            onRefreshRequested();
+            void loadCurrentFolder();
+          }}
+        />
+      ) : (
+        <div className="library-list">
+          {folders.map((folder) => (
+            <div key={folder.id} className="library-item">
+              {renamingId === folder.id && renameKind === 'folder' ? (
+                <form
+                  onSubmit={handleRenameSubmit}
+                  style={{ display: 'flex', gap: '4px', width: '100%' }}
                 >
-                  Cancel
-                </button>
-              </form>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="library-item-main"
-                  onClick={() => onNavigateFolder(folder.id)}
-                >
-                  <span className="type-badge">DIR</span>
-                  <span className="library-item-name">{folder.name}</span>
-                </button>
-                <div style={{ display: 'flex', gap: '4px' }}>
+                  <input
+                    aria-label="Rename folder"
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    autoFocus
+                    style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '13px' }}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Save
+                  </button>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    aria-label={`Rename ${folder.name}`}
-                    onClick={() => {
-                      setRenamingId(folder.id);
-                      setRenameKind('folder');
-                      setRenameValue(folder.name);
-                    }}
+                    onClick={() => setRenamingId(null)}
                   >
-                    Rename
+                    Cancel
                   </button>
+                </form>
+              ) : (
+                <>
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
-                    aria-label={`Delete ${folder.name}`}
-                    onClick={() => void handleDeleteFolder(folder)}
+                    className="library-item-main"
+                    onClick={() => onNavigateFolder(folder.id)}
                   >
-                    Delete
+                    <span className="type-badge">DIR</span>
+                    <span className="library-item-name">{folder.name}</span>
                   </button>
-                </div>
-              </>
-            )}
-          </div>
-        ))}
+                  <div style={{ display: 'flex', gap: '4px' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`Rename ${folder.name}`}
+                      onClick={() => {
+                        setRenamingId(folder.id);
+                        setRenameKind('folder');
+                        setRenameValue(folder.name);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      aria-label={`Delete ${folder.name}`}
+                      onClick={() => void handleDeleteFolder(folder)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
 
-        {files.map((file) => (
-          <div
-            key={file.id}
-            className={`library-item ${
-              selectedFileId === file.id ? 'library-item--active' : ''
-            }`}
-          >
-            {renamingId === file.id && renameKind === 'file' ? (
-              <form
-                onSubmit={handleRenameSubmit}
-                style={{ display: 'flex', gap: '4px', width: '100%' }}
-              >
-                <input
-                  aria-label="Rename file"
-                  value={renameValue}
-                  onChange={(e) => setRenameValue(e.target.value)}
-                  autoFocus
-                  style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '13px' }}
-                />
-                <button type="submit" className="btn btn-primary btn-sm">
-                  Save
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setRenamingId(null)}
+          {files.map((file) => (
+            <div
+              key={file.id}
+              className={`library-item ${
+                selectedFileId === file.id ? 'library-item--active' : ''
+              }`}
+            >
+              {renamingId === file.id && renameKind === 'file' ? (
+                <form
+                  onSubmit={handleRenameSubmit}
+                  style={{ display: 'flex', gap: '4px', width: '100%' }}
                 >
-                  Cancel
-                </button>
-              </form>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="library-item-main"
-                  onClick={() => onOpenFile(file)}
-                >
-                  <span className="type-badge">
-                    {file.kind === 'markdown'
-                      ? 'MD'
-                      : file.kind === 'text'
-                        ? 'TXT'
-                        : 'IMG'}
-                  </span>
-                  <span className="library-item-name">{file.name}</span>
-                </button>
-                <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                  <span
-                    className={`status-pill ${
-                      file.syncStatus === 'SYNCED'
-                        ? 'status-pill--synced'
-                        : file.syncStatus === 'CONFLICT' || file.syncStatus === 'ERROR'
-                          ? 'status-pill--conflict'
-                          : 'status-pill--pending'
-                    }`}
-                    title={`Sync status: ${file.syncStatus}`}
-                  >
-                    {file.syncStatus === 'SYNCED' ? 'Synced' : 'Local'}
-                  </span>
+                  <input
+                    aria-label="Rename file"
+                    value={renameValue}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    autoFocus
+                    style={{ flex: 1, minWidth: 0, padding: '4px 6px', fontSize: '13px' }}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Save
+                  </button>
                   <button
                     type="button"
                     className="btn btn-sm"
-                    aria-label={`Rename ${file.name}`}
-                    onClick={() => {
-                      setRenamingId(file.id);
-                      setRenameKind('file');
-                      setRenameValue(file.name);
-                    }}
+                    onClick={() => setRenamingId(null)}
                   >
-                    Rename
+                    Cancel
                   </button>
+                </form>
+              ) : (
+                <>
                   <button
                     type="button"
-                    className="btn btn-danger btn-sm"
-                    aria-label={`Delete ${file.name}`}
-                    onClick={() => void handleDeleteFile(file)}
+                    className="library-item-main"
+                    onClick={() => onOpenFile(file)}
                   >
-                    Delete
+                    <span className="type-badge">
+                      {file.kind === 'markdown'
+                        ? 'MD'
+                        : file.kind === 'text'
+                          ? 'TXT'
+                          : 'IMG'}
+                    </span>
+                    <span className="library-item-name">{file.name}</span>
                   </button>
-                </div>
-              </>
-            )}
-          </div>
-        ))}
+                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                    <span
+                      className={`status-pill ${
+                        file.syncStatus === 'SYNCED'
+                          ? 'status-pill--synced'
+                          : file.syncStatus === 'CONFLICT' || file.syncStatus === 'ERROR'
+                            ? 'status-pill--conflict'
+                            : 'status-pill--pending'
+                      }`}
+                      title={`Sync status: ${file.syncStatus}`}
+                    >
+                      {file.syncStatus === 'SYNCED' ? 'Synced' : 'Local'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`Rename ${file.name}`}
+                      onClick={() => {
+                        setRenamingId(file.id);
+                        setRenameKind('file');
+                        setRenameValue(file.name);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      aria-label={`Delete ${file.name}`}
+                      onClick={() => void handleDeleteFile(file)}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
 
-        {folders.length === 0 && files.length === 0 && (
-          <p
-            style={{
-              padding: '16px 8px',
-              margin: 0,
-              color: 'var(--text-muted)',
-              fontSize: '13px',
-            }}
-          >
-            This folder is empty. Create a .md note, .txt note, or subfolder above.
-          </p>
-        )}
-      </div>
+          {folders.length === 0 && files.length === 0 && (
+            <p
+              style={{
+                padding: '16px 8px',
+                margin: 0,
+                color: 'var(--text-muted)',
+                fontSize: '13px',
+              }}
+            >
+              This folder is empty. Create a .md note, .txt note, or subfolder above.
+            </p>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

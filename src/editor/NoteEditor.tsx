@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  formatImageMarkdown,
+  resolveImageMetadata,
+  uploadImageAsset,
+} from '@core/images';
 import type { FileMetadata } from '@core/models';
 import type { StorageProvider } from '@storage/providers';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -11,9 +16,11 @@ import {
 interface NoteEditorProps {
   storage: StorageProvider;
   fileId: string;
+  refreshToken?: number;
+  insertImageRequest?: { image: FileMetadata; seq: number } | null;
   onBack: () => void;
   onDocumentSaved: (metadata: FileMetadata) => void;
-  resolveImageSrc?: (src: string) => string | null;
+  onAssetsChanged?: () => void;
   onOpenImage?: (src: string, alt: string) => void;
 }
 
@@ -23,9 +30,11 @@ type ViewMode = 'edit' | 'split' | 'read';
 export function NoteEditor({
   storage,
   fileId,
+  refreshToken = 0,
+  insertImageRequest,
   onBack,
   onDocumentSaved,
-  resolveImageSrc,
+  onAssetsChanged,
   onOpenImage,
 }: NoteEditorProps) {
   const [metadata, setMetadata] = useState<FileMetadata | null>(null);
@@ -33,6 +42,7 @@ export function NoteEditor({
   const [savePhase, setSavePhase] = useState<SavePhase>('loading');
   const [viewMode, setViewMode] = useState<ViewMode>('edit');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [imageUrlMap, setImageUrlMap] = useState<Record<string, string>>({});
 
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
@@ -42,6 +52,7 @@ export function NoteEditor({
   const dirtyRef = useRef(false);
   const activeFileIdRef = useRef(fileId);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const allFilesRef = useRef<FileMetadata[]>([]);
 
   const persistNow = useCallback(
     async (targetFileId: string, nextContent: string) => {
@@ -65,6 +76,43 @@ export function NoteEditor({
     },
     [storage, onDocumentSaved],
   );
+
+  // Load local image object URLs for embedded Markdown previews.
+  useEffect(() => {
+    let active = true;
+    const createdUrls: string[] = [];
+
+    async function loadImageUrls() {
+      const files = await storage.listAllFiles();
+      allFilesRef.current = files;
+      const images = files.filter((f) => f.kind === 'image');
+      const nextMap: Record<string, string> = {};
+      for (const img of images) {
+        try {
+          const asset = await storage.readBinaryAsset(img.id);
+          const url = URL.createObjectURL(
+            new Blob([asset.data as unknown as BlobPart], { type: img.mimeType }),
+          );
+          createdUrls.push(url);
+          nextMap[img.id] = url;
+        } catch {
+          // Image not cached locally yet.
+        }
+      }
+      if (active) {
+        setImageUrlMap(nextMap);
+      }
+    }
+
+    void loadImageUrls();
+
+    return () => {
+      active = false;
+      for (const url of createdUrls) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [storage, refreshToken, fileId]);
 
   useEffect(() => {
     activeFileIdRef.current = fileId;
@@ -102,30 +150,54 @@ export function NoteEditor({
     };
   }, [fileId, storage]);
 
-  const scheduleAutoSave = (next: string) => {
-    latestContentRef.current = next;
-    dirtyRef.current = true;
-    setSavePhase('dirty');
+  const scheduleAutoSave = useCallback(
+    (next: string) => {
+      latestContentRef.current = next;
+      dirtyRef.current = true;
+      setSavePhase('dirty');
 
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-    }
-    const targetId = fileId;
-    timerRef.current = setTimeout(() => {
-      void persistNow(targetId, latestContentRef.current);
-    }, 350);
-  };
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+      const targetId = fileId;
+      timerRef.current = setTimeout(() => {
+        void persistNow(targetId, latestContentRef.current);
+      }, 350);
+    },
+    [fileId, persistNow],
+  );
 
-  const applyNewContent = (next: string, recordUndo = true) => {
-    const previousSnapshot = latestContentRef.current;
-    if (next === previousSnapshot) return;
-    if (recordUndo) {
-      setUndoStack((prev) => [...prev.slice(-49), previousSnapshot]);
-      setRedoStack([]);
+  const applyNewContent = useCallback(
+    (next: string, recordUndo = true) => {
+      const previousSnapshot = latestContentRef.current;
+      if (next === previousSnapshot) return;
+      if (recordUndo) {
+        setUndoStack((prev) => [...prev.slice(-49), previousSnapshot]);
+        setRedoStack([]);
+      }
+      setContent(next);
+      scheduleAutoSave(next);
+    },
+    [scheduleAutoSave],
+  );
+
+  const insertSnippetAtCursor = useCallback(
+    (snippet: string) => {
+      const el = textareaRef.current;
+      const current = latestContentRef.current;
+      const start = el ? el.selectionStart : current.length;
+      const end = el ? el.selectionEnd : current.length;
+      const next = current.slice(0, start) + snippet + current.slice(end);
+      applyNewContent(next);
+    },
+    [applyNewContent],
+  );
+
+  useEffect(() => {
+    if (insertImageRequest && metadata?.kind === 'markdown') {
+      insertSnippetAtCursor(`${formatImageMarkdown(insertImageRequest.image)}\n`);
     }
-    setContent(next);
-    scheduleAutoSave(next);
-  };
+  }, [insertImageRequest, metadata?.kind, insertSnippetAtCursor]);
 
   const handleUndo = () => {
     if (undoStack.length === 0) return;
@@ -169,6 +241,37 @@ export function NoteEditor({
     });
   };
 
+  const handleImageFileSelected = async (file: File) => {
+    setErrorMessage(null);
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      const uploaded = await uploadImageAsset(storage, {
+        name: file.name || `image-${Date.now()}.png`,
+        mimeType: file.type || undefined,
+        data,
+      });
+      insertSnippetAtCursor(`${formatImageMarkdown(uploaded.metadata)}\n`);
+      onAssetsChanged?.();
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to attach image.');
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (metadata?.kind !== 'markdown') return;
+    const files = Array.from(e.clipboardData?.files ?? []);
+    const imageFile = files.find((f) => f.type.startsWith('image/'));
+    if (!imageFile) return;
+
+    e.preventDefault();
+    const ext = imageFile.type.split('/')[1] || 'png';
+    const fileWithName =
+      imageFile.name && imageFile.name !== 'image.png'
+        ? imageFile
+        : new File([imageFile], `pasted-${Date.now()}.${ext}`, { type: imageFile.type });
+    await handleImageFileSelected(fileWithName);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
@@ -208,6 +311,17 @@ export function NoteEditor({
       await persistNow(fileId, latestContentRef.current);
     }
     onBack();
+  };
+
+  const resolvePreviewImage = (src: string): string | null => {
+    const matched = resolveImageMetadata(allFilesRef.current, src);
+    if (matched && imageUrlMap[matched.id]) {
+      return imageUrlMap[matched.id];
+    }
+    if (src.startsWith('https://') || src.startsWith('http://')) {
+      return src;
+    }
+    return null;
   };
 
   const isMarkdown = metadata?.kind === 'markdown';
@@ -326,6 +440,19 @@ export function NoteEditor({
           <button type="button" className="btn btn-sm" onClick={() => handleFormat('link')}>
             Link
           </button>
+          <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+            + Image
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleImageFileSelected(file);
+              }}
+            />
+          </label>
           <button
             type="button"
             className="btn btn-sm"
@@ -374,6 +501,7 @@ export function NoteEditor({
             value={content}
             onChange={(e) => applyNewContent(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={(e) => void handlePaste(e)}
             onBlur={() => {
               if (dirtyRef.current) {
                 if (timerRef.current) {
@@ -394,7 +522,7 @@ export function NoteEditor({
             onToggleChecklist={(lineIdx) =>
               applyNewContent(toggleChecklistAtLine(latestContentRef.current, lineIdx))
             }
-            resolveImageSrc={resolveImageSrc}
+            resolveImageSrc={resolvePreviewImage}
             onOpenImage={onOpenImage}
           />
         )}
