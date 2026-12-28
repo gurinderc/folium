@@ -34,6 +34,7 @@ export interface LocalFileProvider {
   writeTextContent(fileId: string, content: string): Promise<void>;
   readBinaryContent(fileId: string): Promise<Uint8Array | null>;
   writeBinaryContent(fileId: string, data: Uint8Array): Promise<void>;
+  evictCachedContent?(fileId: string): Promise<void>;
 
   listPendingOperations(): Promise<PendingOperation[]>;
   enqueuePendingOperation(op: PendingOperation): Promise<void>;
@@ -76,7 +77,9 @@ export interface RemoteDriveProvider {
   listFilesInFolder(folderDriveId: string): Promise<RemoteFileRecord[]>;
   getFileMetadata(driveFileId: string): Promise<RemoteFileRecord | null>;
   downloadFile(driveFileId: string): Promise<Uint8Array>;
+  generateIds?(count?: number): Promise<string[]>;
   createFile(params: {
+    id?: string;
     name: string;
     mimeType: string;
     parentDriveId: string;

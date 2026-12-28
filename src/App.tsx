@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthScreen } from './auth/AuthScreen';
 import { GoogleAuthProvider } from './auth/google-auth-provider';
 import type {
@@ -27,21 +27,54 @@ export interface AppProps {
   localProvider?: LocalFileProvider;
 }
 
-function createDefaultLocalProvider(): LocalFileProvider {
+function sanitizeAccountKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+}
+
+function createDefaultLocalProvider(accountKey: string): LocalFileProvider {
   return typeof indexedDB !== 'undefined'
-    ? new IndexedDbLocalProvider()
+    ? new IndexedDbLocalProvider(`folium-local-store-${accountKey}`)
     : new MemoryLocalProvider();
+}
+
+function readStoredDriveFolder(accountKey: string): DriveFolderRef | null {
+  try {
+    const raw = window.localStorage?.getItem(`folium.driveFolder.${accountKey}`);
+    return raw ? (JSON.parse(raw) as DriveFolderRef) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDriveFolder(accountKey: string, folder: DriveFolderRef | null): void {
+  try {
+    const key = `folium.driveFolder.${accountKey}`;
+    if (folder) {
+      window.localStorage?.setItem(key, JSON.stringify(folder));
+    } else {
+      window.localStorage?.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota / availability errors.
+  }
 }
 
 export function App({ storageProvider, localProvider }: AppProps) {
   const [screen, setScreen] = useState<Screen>('library');
   const [localOnlyMode, setLocalOnlyMode] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [selectedDriveFolder, setSelectedDriveFolder] = useState<DriveFolderRef | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [accountActionError, setAccountActionError] = useState<string | null>(null);
+  const [confirmLogoutAction, setConfirmLogoutAction] = useState<'logout' | 'revoke' | null>(
+    null,
+  );
   const [storageReady, setStorageReady] = useState(false);
   const [currentFolderId, setCurrentFolderId] = useState<string>(ROOT_FOLDER_ID);
   const [selectedFile, setSelectedFile] = useState<FileMetadata | null>(null);
+  const [lastSavedFileId, setLastSavedFileId] = useState<string | null>(null);
   const [libraryRefreshToken, setLibraryRefreshToken] = useState(0);
+  const [syncRefreshToken, setSyncRefreshToken] = useState(0);
+  const [assetsRefreshToken, setAssetsRefreshToken] = useState(0);
   const [online, setOnline] = useState<boolean>(() => isBrowserOnline());
   const [pendingCount, setPendingCount] = useState(0);
   const [conflicts, setConflicts] = useState<ConflictCopy[]>([]);
@@ -56,19 +89,6 @@ export function App({ storageProvider, localProvider }: AppProps) {
     revokeOnClose: boolean;
   } | null>(null);
 
-  const local = useMemo(() => {
-    if (localProvider) return localProvider;
-    if (storageProvider instanceof LocalFirstStorageService) {
-      return storageProvider.getLocalProvider();
-    }
-    return createDefaultLocalProvider();
-  }, [localProvider, storageProvider]);
-
-  const storage = useMemo(
-    () => storageProvider ?? new LocalFirstStorageService(local),
-    [storageProvider, local],
-  );
-
   const authProvider = useMemo(() => {
     const clientId =
       (import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
@@ -76,6 +96,50 @@ export function App({ storageProvider, localProvider }: AppProps) {
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:1420';
     return new GoogleAuthProvider({ clientId, redirectUri });
   }, []);
+
+  const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
+
+  const accountKey = useMemo(() => {
+    if (session.authenticated) {
+      return `acct-${sanitizeAccountKey(session.email ?? 'google-user')}`;
+    }
+    return 'local-only';
+  }, [session.authenticated, session.email]);
+
+  const [selectedDriveFolder, setSelectedDriveFolderState] = useState<DriveFolderRef | null>(
+    () => (session.authenticated ? readStoredDriveFolder(accountKey) : null),
+  );
+
+  useEffect(() => {
+    if (session.authenticated) {
+      setSelectedDriveFolderState(readStoredDriveFolder(accountKey));
+    } else {
+      setSelectedDriveFolderState(null);
+    }
+  }, [session.authenticated, accountKey]);
+
+  const setSelectedDriveFolder = useCallback(
+    (folder: DriveFolderRef | null) => {
+      setSelectedDriveFolderState(folder);
+      if (session.authenticated) {
+        writeStoredDriveFolder(accountKey, folder);
+      }
+    },
+    [session.authenticated, accountKey],
+  );
+
+  const local = useMemo(() => {
+    if (localProvider) return localProvider;
+    if (storageProvider instanceof LocalFirstStorageService) {
+      return storageProvider.getLocalProvider();
+    }
+    return createDefaultLocalProvider(accountKey);
+  }, [localProvider, storageProvider, accountKey]);
+
+  const storage = useMemo(
+    () => storageProvider ?? new LocalFirstStorageService(local),
+    [storageProvider, local],
+  );
 
   const driveProvider = useMemo(
     () => new GoogleDriveProvider(authProvider),
@@ -98,17 +162,28 @@ export function App({ storageProvider, localProvider }: AppProps) {
     [local, driveProvider, selectedDriveFolder, online],
   );
 
-  const [session, setSession] = useState<AuthSession>(() => authProvider.getSession());
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => subscribeOnlineStatus(setOnline), []);
 
   useEffect(() => {
     let active = true;
+    setStorageReady(false);
+    setSelectedFile(null);
+    setCurrentFolderId(ROOT_FOLDER_ID);
+
     storage
       .initialize()
       .then(() => cacheManager.recoverInterruptedOperations())
       .then(() => {
-        if (active) setStorageReady(true);
+        if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+          void navigator.storage.persist().catch(() => {});
+        }
+        if (active) {
+          setStorageReady(true);
+          setSyncRefreshToken((n) => n + 1);
+        }
       });
     return () => {
       active = false;
@@ -127,25 +202,90 @@ export function App({ storageProvider, localProvider }: AppProps) {
 
   useEffect(() => {
     void refreshSyncIndicators();
-  }, [refreshSyncIndicators, libraryRefreshToken]);
+  }, [refreshSyncIndicators, libraryRefreshToken, syncRefreshToken]);
 
   const handleSyncNow = useCallback(async () => {
     if (!session.authenticated || !selectedDriveFolder || !online || syncing) return;
     setSyncing(true);
+    setSyncError(null);
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     try {
-      await syncEngine.syncNow();
+      const report = await syncEngine.syncNow();
+      setSyncRefreshToken((n) => n + 1);
+      setAssetsRefreshToken((n) => n + 1);
       setLibraryRefreshToken((n) => n + 1);
       await refreshSyncIndicators();
+
+      if (selectedFile) {
+        const stillExists = await local.getFileMetadata(selectedFile.id);
+        if (!stillExists || stillExists.deleted) {
+          setSelectedFile(null);
+        }
+      }
+
+      if (report.errors > 0) {
+        setSyncError(
+          `Sync completed with ${report.errors} error${report.errors === 1 ? '' : 's'}. Automatic retry scheduled.`,
+        );
+        const delay = await syncEngine.getNextRetryDelayMs();
+        if (delay !== null) {
+          retryTimerRef.current = setTimeout(() => {
+            void handleSyncNow();
+          }, Math.max(1000, delay));
+        }
+      }
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Synchronisation failed.');
     } finally {
       setSyncing(false);
     }
-  }, [session.authenticated, selectedDriveFolder, online, syncing, syncEngine, refreshSyncIndicators]);
+  }, [
+    session.authenticated,
+    selectedDriveFolder,
+    online,
+    syncing,
+    syncEngine,
+    refreshSyncIndicators,
+    selectedFile,
+    local,
+  ]);
+
+  // Automatic sync on reconnect, folder selection, or after local edits.
+  useEffect(() => {
+    if (!storageReady || !session.authenticated || !selectedDriveFolder || !online) {
+      return;
+    }
+    if (autoSyncTimerRef.current) {
+      clearTimeout(autoSyncTimerRef.current);
+    }
+    autoSyncTimerRef.current = setTimeout(() => {
+      void handleSyncNow();
+    }, pendingCount > 0 ? 1500 : 250);
+
+    return () => {
+      if (autoSyncTimerRef.current) {
+        clearTimeout(autoSyncTimerRef.current);
+        autoSyncTimerRef.current = null;
+      }
+    };
+  }, [storageReady, session.authenticated, selectedDriveFolder, online, pendingCount]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (autoSyncTimerRef.current) clearTimeout(autoSyncTimerRef.current);
+    };
+  }, []);
 
   const handleResolveConflict = async (
     conflictId: string,
     choice: ConflictResolutionChoice,
   ) => {
     await syncEngine.resolveConflict(conflictId, choice);
+    setSyncRefreshToken((n) => n + 1);
     setLibraryRefreshToken((n) => n + 1);
     await refreshSyncIndicators();
   };
@@ -158,11 +298,11 @@ export function App({ storageProvider, localProvider }: AppProps) {
       if (params.has('code') || params.has('error')) {
         authProvider
           .handleRedirectCallback(window.location.href)
-          .then(() => {
-            window.history.replaceState({}, document.title, window.location.pathname);
-          })
           .catch((err) => {
             setAuthError(err instanceof Error ? err.message : 'Google authentication failed.');
+          })
+          .finally(() => {
+            window.history.replaceState({}, document.title, window.location.pathname);
           });
       }
     }
@@ -172,16 +312,27 @@ export function App({ storageProvider, localProvider }: AppProps) {
 
   const isUnlocked = session.authenticated || localOnlyMode;
 
-  const handleLogout = async () => {
-    await authProvider.logout();
-    setSelectedDriveFolder(null);
-    setLocalOnlyMode(false);
-    setScreen('library');
-  };
-
-  const handleRevoke = async () => {
-    await authProvider.revokeAccess();
-    setSelectedDriveFolder(null);
+  const executeLogoutOrRevoke = async (clearLocalData: boolean) => {
+    setAccountActionError(null);
+    const action = confirmLogoutAction;
+    setConfirmLogoutAction(null);
+    try {
+      if (action === 'revoke') {
+        await authProvider.revokeAccess();
+      } else {
+        await authProvider.logout();
+      }
+    } catch (err) {
+      setAccountActionError(
+        err instanceof Error ? err.message : 'Failed to revoke Google access.',
+      );
+    }
+    if (clearLocalData) {
+      await local.clearAll();
+      writeStoredDriveFolder(accountKey, null);
+    }
+    setSelectedDriveFolderState(null);
+    setSelectedFile(null);
     setLocalOnlyMode(false);
     setScreen('library');
   };
@@ -270,6 +421,43 @@ export function App({ storageProvider, localProvider }: AppProps) {
       </header>
 
       <main className="app-main" style={{ flexDirection: 'column' }}>
+        {isUnlocked && syncError && (
+          <div
+            role="alert"
+            style={{
+              margin: '12px 16px 0',
+              padding: '10px 14px',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--accent-coral-soft)',
+              color: 'var(--accent-hibiscus)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              fontSize: '13px',
+            }}
+          >
+            <span>{syncError}</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              {online && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleSyncNow()}
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSyncError(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {isUnlocked && conflicts.length > 0 && (
           <ConflictResolver conflicts={conflicts} onResolve={handleResolveConflict} />
         )}
@@ -297,6 +485,8 @@ export function App({ storageProvider, localProvider }: AppProps) {
                 selectedFileId={selectedFile?.id ?? null}
                 canInsertImageIntoNote={selectedFile?.kind === 'markdown'}
                 refreshToken={libraryRefreshToken}
+                syncRefreshToken={syncRefreshToken}
+                lastSavedFileId={lastSavedFileId}
                 onNavigateFolder={(folderId) => {
                   setCurrentFolderId(folderId);
                   setSelectedFile(null);
@@ -316,21 +506,29 @@ export function App({ storageProvider, localProvider }: AppProps) {
                 onOpenImageModal={(image, url) =>
                   setViewerImage({ title: image.name, url, revokeOnClose: false })
                 }
-                onRefreshRequested={() => setLibraryRefreshToken((n) => n + 1)}
+                onRefreshRequested={() => {
+                  setAssetsRefreshToken((n) => n + 1);
+                  setLibraryRefreshToken((n) => n + 1);
+                }}
               />
 
               {selectedFile ? (
                 <NoteEditor
                   storage={storage}
                   fileId={selectedFile.id}
-                  refreshToken={libraryRefreshToken}
+                  refreshToken={syncRefreshToken}
+                  assetsRefreshToken={assetsRefreshToken}
                   insertImageRequest={insertImageRequest}
                   onBack={() => setSelectedFile(null)}
                   onDocumentSaved={(meta) => {
                     setSelectedFile(meta);
+                    setLastSavedFileId(meta.id);
                     setLibraryRefreshToken((n) => n + 1);
                   }}
-                  onAssetsChanged={() => setLibraryRefreshToken((n) => n + 1)}
+                  onAssetsChanged={() => {
+                    setAssetsRefreshToken((n) => n + 1);
+                    setLibraryRefreshToken((n) => n + 1);
+                  }}
                   onOpenImage={(src, alt) =>
                     setViewerImage({ title: alt || 'Image', url: src, revokeOnClose: false })
                   }
@@ -375,23 +573,83 @@ export function App({ storageProvider, localProvider }: AppProps) {
               }}
             >
               <h2 style={{ marginTop: 0, fontSize: '16px' }}>Google Account</h2>
+              {accountActionError && (
+                <p
+                  role="alert"
+                  style={{
+                    padding: '8px 10px',
+                    background: 'var(--accent-coral-soft)',
+                    color: 'var(--accent-hibiscus)',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '13px',
+                  }}
+                >
+                  {accountActionError}
+                </p>
+              )}
               {session.authenticated ? (
                 <>
                   <p style={{ color: 'var(--text-secondary)', fontSize: '14px' }}>
                     Signed in as <strong>{session.email ?? 'Google user'}</strong>
                   </p>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <button type="button" className="btn" onClick={handleLogout}>
-                      Logout
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      onClick={handleRevoke}
+                  {confirmLogoutAction ? (
+                    <div
+                      style={{
+                        padding: '12px',
+                        borderRadius: 'var(--radius-sm)',
+                        background: 'var(--bg-canvas)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
                     >
-                      Revoke Access
-                    </button>
-                  </div>
+                      <p style={{ marginTop: 0, fontSize: '13px' }}>
+                        {pendingCount > 0
+                          ? `Warning: You have ${pendingCount} unsynced change(s). Clearing local data will permanently delete unsynced notes.`
+                          : 'Do you want to remove cached local notes from this browser when signing out?'}
+                      </p>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => void executeLogoutOrRevoke(true)}
+                        >
+                          {confirmLogoutAction === 'revoke'
+                            ? 'Revoke & Clear Local Data'
+                            : 'Logout & Clear Local Data'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void executeLogoutOrRevoke(false)}
+                        >
+                          Keep Local Data
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmLogoutAction(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => setConfirmLogoutAction('logout')}
+                      >
+                        Logout
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        onClick={() => setConfirmLogoutAction('revoke')}
+                      >
+                        Revoke Access
+                      </button>
+                    </div>
+                  )}
                 </>
               ) : (
                 <>

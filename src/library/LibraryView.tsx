@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FileKind, FileMetadata, FolderEntry } from '@core/models';
 import { SearchIndex } from '@core/search/search-index';
 import { ROOT_FOLDER_ID, StorageProvider } from '@storage/providers';
@@ -11,6 +11,8 @@ interface LibraryViewProps {
   selectedFileId: string | null;
   canInsertImageIntoNote: boolean;
   refreshToken: number;
+  syncRefreshToken?: number;
+  lastSavedFileId?: string | null;
   onNavigateFolder: (folderId: string) => void;
   onOpenFile: (file: FileMetadata) => void;
   onFileDeleted: (fileId: string) => void;
@@ -25,6 +27,8 @@ export function LibraryView({
   selectedFileId,
   canInsertImageIntoNote,
   refreshToken,
+  syncRefreshToken = 0,
+  lastSavedFileId = null,
   onNavigateFolder,
   onOpenFile,
   onFileDeleted,
@@ -41,6 +45,8 @@ export function LibraryView({
   const [folderScope, setFolderScope] = useState<'all' | 'current'>('all');
   const [indexVersion, setIndexVersion] = useState(0);
   const searchIndex = useMemo(() => new SearchIndex(), []);
+  const hasBuiltIndexRef = useRef(false);
+  const lastSyncTokenRef = useRef(syncRefreshToken);
   const [createKind, setCreateKind] = useState<'markdown' | 'text' | 'folder' | null>(
     null,
   );
@@ -48,41 +54,72 @@ export function LibraryView({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameKind, setRenameKind] = useState<'file' | 'folder' | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<{
+    id: string;
+    kind: 'file' | 'folder';
+    name: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    hasBuiltIndexRef.current = false;
+  }, [storage]);
+
+  const rebuildFullSearchIndex = useCallback(async () => {
+    if (storage instanceof LocalFirstStorageService) {
+      await searchIndex.rebuildFromLocal(storage.getLocalProvider());
+    } else {
+      const allFiles = await storage.listAllFiles();
+      searchIndex.clear();
+      for (const f of allFiles) {
+        let content = '';
+        if (f.kind !== 'image') {
+          try {
+            content = (await storage.readTextDocument(f.id)).content;
+          } catch {
+            content = '';
+          }
+        }
+        searchIndex.upsert(f, content);
+      }
+    }
+    hasBuiltIndexRef.current = true;
+    setIndexVersion((v) => v + 1);
+  }, [storage, searchIndex]);
 
   const loadCurrentFolder = useCallback(async () => {
     setError(null);
     try {
-      const [listing, folderList, allFiles] = await Promise.all([
+      const [listing, folderList] = await Promise.all([
         storage.listFolder(currentFolderId),
         storage.listAllFolders(),
-        storage.listAllFiles(),
       ]);
       setFolders(listing.folders);
       setFiles(listing.files);
       setAllFolders(folderList);
 
-      if (storage instanceof LocalFirstStorageService) {
-        await searchIndex.rebuildFromLocal(storage.getLocalProvider());
-      } else {
-        searchIndex.clear();
-        for (const f of allFiles) {
-          let content = '';
-          if (f.kind !== 'image') {
-            try {
-              content = (await storage.readTextDocument(f.id)).content;
-            } catch {
-              content = '';
-            }
-          }
-          searchIndex.upsert(f, content);
+      const syncTriggered = syncRefreshToken !== lastSyncTokenRef.current;
+      if (!hasBuiltIndexRef.current || syncTriggered) {
+        lastSyncTokenRef.current = syncRefreshToken;
+        await rebuildFullSearchIndex();
+      } else if (lastSavedFileId) {
+        const doc = await storage.readTextDocument(lastSavedFileId).catch(() => null);
+        if (doc) {
+          searchIndex.upsert(doc.metadata, doc.content);
+          setIndexVersion((v) => v + 1);
         }
       }
-      setIndexVersion((v) => v + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load folder.');
     }
-  }, [storage, currentFolderId, searchIndex]);
+  }, [
+    storage,
+    currentFolderId,
+    searchIndex,
+    syncRefreshToken,
+    lastSavedFileId,
+    rebuildFullSearchIndex,
+  ]);
 
   const isSearching = searchQuery.trim().length > 0 || typeFilter !== 'all';
   const searchResults = useMemo(() => {
@@ -128,6 +165,8 @@ export function LibraryView({
           parentId: currentFolderId,
           content: '',
         });
+        searchIndex.upsert(doc.metadata, doc.content);
+        setIndexVersion((v) => v + 1);
         onOpenFile(doc.metadata);
       }
       setNewName('');
@@ -146,7 +185,13 @@ export function LibraryView({
       if (renameKind === 'folder') {
         await storage.renameFolder(renamingId, renameValue.trim());
       } else {
-        await storage.renameFile(renamingId, renameValue.trim());
+        const renamed = await storage.renameFile(renamingId, renameValue.trim());
+        const content =
+          renamed.kind === 'image'
+            ? ''
+            : (await storage.readTextDocument(renamed.id).catch(() => null))?.content ?? '';
+        searchIndex.upsert(renamed, content);
+        setIndexVersion((v) => v + 1);
       }
       setRenamingId(null);
       setRenameKind(null);
@@ -161,6 +206,8 @@ export function LibraryView({
     setError(null);
     try {
       await storage.deleteFolder(folder.id);
+      setConfirmDelete(null);
+      await rebuildFullSearchIndex();
       await loadCurrentFolder();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Delete failed.');
@@ -171,6 +218,9 @@ export function LibraryView({
     setError(null);
     try {
       await storage.deleteFile(file.id);
+      setConfirmDelete(null);
+      searchIndex.remove(file.id);
+      setIndexVersion((v) => v + 1);
       onFileDeleted(file.id);
       await loadCurrentFolder();
     } catch (err) {
@@ -486,26 +536,54 @@ export function LibraryView({
                     <span className="library-item-name">{folder.name}</span>
                   </button>
                   <div style={{ display: 'flex', gap: '4px' }}>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      aria-label={`Rename ${folder.name}`}
-                      onClick={() => {
-                        setRenamingId(folder.id);
-                        setRenameKind('folder');
-                        setRenameValue(folder.name);
-                      }}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      aria-label={`Delete ${folder.name}`}
-                      onClick={() => void handleDeleteFolder(folder)}
-                    >
-                      Delete
-                    </button>
+                    {confirmDelete?.id === folder.id && confirmDelete.kind === 'folder' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          aria-label={`Confirm delete ${folder.name}`}
+                          onClick={() => void handleDeleteFolder(folder)}
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmDelete(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Rename ${folder.name}`}
+                          onClick={() => {
+                            setRenamingId(folder.id);
+                            setRenameKind('folder');
+                            setRenameValue(folder.name);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          aria-label={`Delete ${folder.name}`}
+                          onClick={() =>
+                            setConfirmDelete({
+                              id: folder.id,
+                              kind: 'folder',
+                              name: folder.name,
+                            })
+                          }
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -559,38 +637,66 @@ export function LibraryView({
                     <span className="library-item-name">{file.name}</span>
                   </button>
                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                    <span
-                      className={`status-pill ${
-                        file.syncStatus === 'SYNCED'
-                          ? 'status-pill--synced'
-                          : file.syncStatus === 'CONFLICT' || file.syncStatus === 'ERROR'
-                            ? 'status-pill--conflict'
-                            : 'status-pill--pending'
-                      }`}
-                      title={`Sync status: ${file.syncStatus}`}
-                    >
-                      {file.syncStatus === 'SYNCED' ? 'Synced' : 'Local'}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      aria-label={`Rename ${file.name}`}
-                      onClick={() => {
-                        setRenamingId(file.id);
-                        setRenameKind('file');
-                        setRenameValue(file.name);
-                      }}
-                    >
-                      Rename
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      aria-label={`Delete ${file.name}`}
-                      onClick={() => void handleDeleteFile(file)}
-                    >
-                      Delete
-                    </button>
+                    {confirmDelete?.id === file.id && confirmDelete.kind === 'file' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          aria-label={`Confirm delete ${file.name}`}
+                          onClick={() => void handleDeleteFile(file)}
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmDelete(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          className={`status-pill ${
+                            file.syncStatus === 'SYNCED'
+                              ? 'status-pill--synced'
+                              : file.syncStatus === 'CONFLICT' || file.syncStatus === 'ERROR'
+                                ? 'status-pill--conflict'
+                                : 'status-pill--pending'
+                          }`}
+                          title={`Sync status: ${file.syncStatus}`}
+                        >
+                          {file.syncStatus === 'SYNCED' ? 'Synced' : 'Local'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Rename ${file.name}`}
+                          onClick={() => {
+                            setRenamingId(file.id);
+                            setRenameKind('file');
+                            setRenameValue(file.name);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          aria-label={`Delete ${file.name}`}
+                          onClick={() =>
+                            setConfirmDelete({
+                              id: file.id,
+                              kind: 'file',
+                              name: file.name,
+                            })
+                          }
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
                   </div>
                 </>
               )}

@@ -118,6 +118,9 @@ describe('CacheManager & Offline Persistence', () => {
     expect((await local.getFileMetadata(syncedEvictable.metadata.id))?.cachedLocally).toBe(
       false,
     );
+    expect(await local.readTextContent(syncedEvictable.metadata.id)).toBeNull();
+    expect(await local.readTextContent(pinned.metadata.id)).toBe('keep offline');
+    expect(await local.readTextContent(unsynced.metadata.id)).toBe('local only changes');
     expect((await local.getFileMetadata(pinned.metadata.id))?.cachedLocally).toBe(true);
     expect((await local.getFileMetadata(unsynced.metadata.id))?.cachedLocally).toBe(true);
   });

@@ -71,8 +71,9 @@ describe('Library & Auto-Saving Editor', () => {
       expect(screen.getByText('Lombok.md')).toBeInTheDocument();
     });
 
-    // Delete Lombok.md
+    // Delete Lombok.md (requires confirmation)
     fireEvent.click(screen.getByRole('button', { name: 'Delete Lombok.md' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Lombok.md' }));
     await waitFor(() => {
       expect(screen.queryByText('Lombok.md')).not.toBeInTheDocument();
     });

@@ -117,4 +117,42 @@ describe('GoogleAuthProvider', () => {
       auth.handleRedirectCallback('http://localhost:1420/?code=abc&state=tampered'),
     ).rejects.toThrow(AuthenticationError);
   });
+
+  it('persists client ID set via form across OAuth redirect and reports revoke failures', async () => {
+    const auth = new GoogleAuthProvider({
+      clientId: '',
+      redirectUri: 'http://localhost:1420',
+      fetchFn: async () => new Response('Revoke failed', { status: 400 }),
+      navigateFn: () => {},
+    });
+    auth.setClientId('form-client.apps.googleusercontent.com');
+
+    // Simulate page reload after OAuth redirect: new provider instance picks up clientId
+    const reloaded = new GoogleAuthProvider({
+      clientId: '',
+      redirectUri: 'http://localhost:1420',
+      fetchFn: async (input) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return new Response(
+            JSON.stringify({ access_token: 'tok-1', expires_in: 3600 }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('oauth2.googleapis.com/revoke')) {
+          return new Response('Bad Request', { status: 400 });
+        }
+        return new Response('{}', { status: 200 });
+      },
+      navigateFn: () => {},
+    });
+    expect(reloaded.getClientId()).toBe('form-client.apps.googleusercontent.com');
+
+    const authUrl = await reloaded.buildAuthorizationUrl();
+    const state = new URL(authUrl).searchParams.get('state')!;
+    await reloaded.handleRedirectCallback(`http://localhost:1420/?code=ok&state=${state}`);
+
+    await expect(reloaded.revokeAccess()).rejects.toThrow(AuthenticationError);
+    expect(reloaded.getSession().authenticated).toBe(false);
+  });
 });

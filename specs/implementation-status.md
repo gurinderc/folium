@@ -16,26 +16,26 @@ Tracks progress against [v0.1.md](./v0.1.md) feature by feature.
 | **Feature 7** | Local Cache, Offline Read/Write & Restart Recovery (`FR-008`, `FR-009`, `AT-006`, `AT-007`, `AT-010`) | Complete | `tests/cache.test.ts` (3/3 pass) | `CacheManager` (3 cache strategies, referenced image caching, safe cache eviction, restart recovery), online/offline & pending indicators. |
 | **Feature 8** | Synchronisation Engine & Conflict Resolution (`FR-010`, `FR-011`, `AT-008`, `AT-009`, `AT-013`) | Complete | `tests/sync.test.ts` (4/4 pass) | Revision-aware `SyncEngine`, exponential backoff, deletion tracking, conflict copy preservation & `ConflictResolver` UI. |
 | **Feature 9** | Local Search & Indexing (`FR-012`, `AT-014`) | Complete | `tests/search.test.tsx` (3/3 pass) | Rebuildable `SearchIndex`, title/content search, type & folder filters, Recent tab, <500ms at 5,000 notes verified. |
-| **Feature 10** | Settings, Cache Management, Export & Optional Encryption (`FR-017`, `Section 10.4`) | Planned | — | — |
+| **Feature 10** | Settings, Cache Management, Export & Storage Controls (`FR-017`) | Planned | — | Encryption deferred beyond v0.1 per audit; logout data-clear & folder persistence added. |
 
 ## Functional Requirements Coverage
 
 | ID | Requirement | Status |
 |---|---|---|
-| FR-001 | Google account authentication | Complete |
-| FR-002 | Google Drive folder selection and initialisation | Complete |
-| FR-003 | Browse folders and files | Complete |
-| FR-004 | Create, read, update and delete TXT files | Complete |
-| FR-005 | Create, read, update and delete Markdown files | Complete |
-| FR-006 | Upload, view and delete images | Complete |
-| FR-007 | Basic Markdown editor | Complete |
-| FR-008 | Local file caching | Complete |
-| FR-009 | Offline read and write | Complete |
-| FR-010 | Google Drive synchronisation | Complete |
-| FR-011 | Synchronisation conflict detection | Complete |
-| FR-012 | Search notes | Complete |
-| FR-013 | Automatic saving | Complete |
-| FR-014 | Responsive web interface | Complete |
-| FR-015 | Android application | Scaffolded (Tauri 2 config; requires Android SDK to compile) |
-| FR-016 | Windows desktop application | Scaffolded (Tauri 2 config; requires Windows host/SDK to compile) |
-| FR-017 | Application settings and storage management | Planned |
+| FR-001 | Google account authentication | Partial (PKCE + optional desktop secret; tested against mocks; real Google Drive verification pending) |
+| FR-002 | Google Drive folder selection and initialisation | Partial (folder choice persisted per account; switching folders preserves local notes) |
+| FR-003 | Browse folders and files | Working |
+| FR-004 | Create, read, update and delete TXT files | Working (with delete confirmation) |
+| FR-005 | Create, read, update and delete Markdown files | Working (with delete confirmation) |
+| FR-006 | Upload, view and delete images | Working (relative `Images/` paths, resumable >5MB upload, single-insert guard) |
+| FR-007 | Basic Markdown editor | Working (H1-H4 toolbar, safe URLs, click-to-load external images) |
+| FR-008 | Local file caching | Partial (real cache eviction implemented; settings UI pending) |
+| FR-009 | Offline read and write | Partial (works in-session and in IndexedDB; service worker offline shell pending) |
+| FR-010 | Google Drive synchronisation | Partial (auto-sync, pagination, ID reservation, in-flight edit protection; real Drive test pending) |
+| FR-011 | Synchronisation conflict detection | Working (covers remote delete + keep-local, delete vs remote edit, and Drive moves) |
+| FR-012 | Search notes | Working (incremental index updates on save) |
+| FR-013 | Automatic saving | Working (in-flight edit protection and flush on note switch) |
+| FR-014 | Responsive web interface | Working |
+| FR-015 | Android application | Not built (Tauri 2 config only; no Android project) |
+| FR-016 | Windows desktop application | Not built (Tauri 2 skeleton only; missing icons and Cargo.lock) |
+| FR-017 | Application settings and storage management | Planned (account, logout data-clear, and Drive folder controls implemented) |

@@ -18,12 +18,18 @@ export type BlockNode =
     };
 
 export function isSafeUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('#') || trimmed.startsWith('/') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
+  // Strip ASCII control characters (e.g. tabs/newlines) before scheme inspection.
+  const cleaned = rawUrl.replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  if (!cleaned) return false;
+  if (
+    cleaned.startsWith('#') ||
+    cleaned.startsWith('/') ||
+    cleaned.startsWith('./') ||
+    cleaned.startsWith('../')
+  ) {
     return true;
   }
-  const lower = trimmed.toLowerCase();
+  const lower = cleaned.toLowerCase();
   if (
     lower.startsWith('http://') ||
     lower.startsWith('https://') ||
@@ -33,7 +39,7 @@ export function isSafeUrl(rawUrl: string): boolean {
     return true;
   }
   // Reject schemes like javascript:, data:, vbscript:
-  return !/^[a-z0-9+.-]+:/i.test(trimmed);
+  return !/^[a-z0-9+.-]+:/i.test(cleaned);
 }
 
 function findMatchingParen(input: string, openParenIdx: number): number {
@@ -261,6 +267,7 @@ export type MarkdownFormatAction =
   | 'h1'
   | 'h2'
   | 'h3'
+  | 'h4'
   | 'bold'
   | 'italic'
   | 'bullet'
@@ -343,6 +350,8 @@ export function applyMarkdownFormat(
       return prefixLine('## ', 'Heading');
     case 'h3':
       return prefixLine('### ', 'Heading');
+    case 'h4':
+      return prefixLine('#### ', 'Heading');
     case 'bullet':
       return prefixLine('- ', 'List item');
     case 'ordered':

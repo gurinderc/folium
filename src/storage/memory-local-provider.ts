@@ -89,6 +89,11 @@ export class MemoryLocalProvider implements LocalFileProvider {
     this.binaries.set(fileId, new Uint8Array(data));
   }
 
+  async evictCachedContent(fileId: string): Promise<void> {
+    this.texts.delete(fileId);
+    this.binaries.delete(fileId);
+  }
+
   async listPendingOperations(): Promise<PendingOperation[]> {
     return Array.from(this.pending.values())
       .map((op) => ({ ...op }))

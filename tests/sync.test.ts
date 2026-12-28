@@ -272,4 +272,135 @@ describe('SyncEngine & Conflict Handling', () => {
     expect(recoveryReport.uploaded).toBe(1);
     expect((await local.getFileMetadata(doc.metadata.id))?.syncStatus).toBe('SYNCED');
   });
+
+  it('coalesces repeated autosaves into one pending sync operation (S16)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'Coalesce',
+      kind: 'markdown',
+      content: 'v1',
+    });
+    await storage.updateTextDocument(doc.metadata.id, 'v2');
+    await storage.updateTextDocument(doc.metadata.id, 'v3');
+    expect(await local.listPendingOperations()).toHaveLength(1);
+  });
+
+  it('preserves local notes when switching to a different Drive root folder (S8)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'KeepMe',
+      kind: 'markdown',
+      content: 'Important content',
+    });
+    await engine.syncNow();
+    expect((await local.getFileMetadata(doc.metadata.id))?.syncStatus).toBe('SYNCED');
+
+    // Switch to a second empty Drive folder
+    drive.folders.set('drive-root-2', {
+      id: 'drive-root-2',
+      name: 'OtherNotes',
+      parentId: null,
+      modifiedTime: '2026-12-01T12:00:00Z',
+    });
+    const switchedEngine = new SyncEngine({
+      local,
+      drive,
+      getRootDriveFolderId: () => 'drive-root-2',
+      isOnlineFn: () => true,
+      nowFn: () => currentTime,
+    });
+
+    const report = await switchedEngine.syncNow();
+    expect(report.deleted).toBe(0);
+    expect(report.uploaded).toBe(1);
+    const reloaded = await storage.readTextDocument(doc.metadata.id);
+    expect(reloaded.content).toBe('Important content');
+  });
+
+  it('keeps pending status if note is edited while upload is in progress (S1)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'InFlight',
+      kind: 'markdown',
+      content: 'initial',
+    });
+
+    const origCreateFile = drive.createFile.bind(drive);
+    drive.createFile = async (params) => {
+      // Simulate user typing while createFile is in flight
+      currentTime = new Date(currentTime.getTime() + 1000);
+      await storage.updateTextDocument(doc.metadata.id, 'edited during upload');
+      return origCreateFile(params);
+    };
+
+    await engine.syncNow();
+    const metaAfter = await local.getFileMetadata(doc.metadata.id);
+    expect(metaAfter?.syncStatus).toBe('PENDING_UPLOAD');
+    expect(await local.listPendingOperations()).toHaveLength(1);
+  });
+
+  it('does not resurrect a note when delete fails on Drive (S5)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'DeleteFail',
+      kind: 'text',
+      content: 'bye',
+    });
+    await engine.syncNow();
+
+    await storage.deleteFile(doc.metadata.id);
+    drive.deleteFile = async () => {
+      throw new Error('Drive delete error');
+    };
+
+    const report = await engine.syncNow();
+    expect(report.errors).toBe(1);
+    // File must remain deleted locally and not be re-downloaded
+    expect(await storage.listAllFiles()).toHaveLength(0);
+  });
+
+  it('updates folder location when a note is moved on Drive (S4)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'Movable',
+      kind: 'markdown',
+      content: 'move me',
+    });
+    await engine.syncNow();
+
+    const sub = await drive.createFolder('Archive', 'drive-root');
+    const syncedMeta = await local.getFileMetadata(doc.metadata.id);
+    const remoteEntry = drive.files.get(syncedMeta!.driveFileId!)!;
+    remoteEntry.meta = {
+      ...remoteEntry.meta,
+      driveParentId: sub.id,
+    };
+
+    const report = await engine.syncNow();
+    expect(report.deleted).toBe(0);
+    const updated = await local.getFileMetadata(doc.metadata.id);
+    expect(updated?.parentId).toBe(`drv-${sub.id}`);
+  });
+
+  it('resolves remote-deleted conflict with keep-local without looping (S7)', async () => {
+    const doc = await storage.createTextDocument({
+      name: 'DeletedThere',
+      kind: 'markdown',
+      content: 'v1',
+    });
+    await engine.syncNow();
+
+    const synced = await local.getFileMetadata(doc.metadata.id);
+    drive.files.delete(synced!.driveFileId!);
+
+    currentTime = new Date(currentTime.getTime() + 1000);
+    await storage.updateTextDocument(doc.metadata.id, 'v2 local edit');
+
+    const conflictReport = await engine.syncNow();
+    expect(conflictReport.conflicts).toBe(1);
+
+    const conflicts = await local.listConflicts();
+    expect(conflicts).toHaveLength(1);
+    await engine.resolveConflict(conflicts[0].id, 'keep-local');
+
+    expect(await local.listConflicts()).toHaveLength(0);
+    const after = await local.getFileMetadata(doc.metadata.id);
+    expect(after?.syncStatus).toBe('SYNCED');
+    expect(after?.driveFileId).toBeTruthy();
+  });
 });

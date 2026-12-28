@@ -42,14 +42,26 @@ describe('Markdown parser', () => {
     ]);
   });
 
-  it('blocks unsafe javascript: URLs in links', () => {
+  it('blocks unsafe javascript: URLs including control-character bypasses in links', () => {
     expect(isSafeUrl('https://example.com')).toBe(true);
     expect(isSafeUrl('Images/photo.jpg')).toBe(true);
     expect(isSafeUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafeUrl('java\tscript:alert(1)')).toBe(false);
 
     render(<MarkdownPreview source="[click](javascript:alert(1))" />);
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
     expect(screen.getByText('click')).toBeInTheDocument();
+  });
+
+  it('blocks external remote images by default and loads them only on click', () => {
+    render(<MarkdownPreview source="![Remote](https://example.com/tracker.png)" />);
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    const loadBtn = screen.getByRole('button', { name: 'Load external image' });
+    fireEvent.click(loadBtn);
+    expect(screen.getByRole('img', { name: 'Remote' })).toHaveAttribute(
+      'src',
+      'https://example.com/tracker.png',
+    );
   });
 
   it('toggles checklist items accurately while preserving source structure', () => {

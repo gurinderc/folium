@@ -11,6 +11,7 @@ const GOOGLE_USERINFO_ENDPOINT = 'https://www.googleapis.com/oauth2/v3/userinfo'
 const GOOGLE_REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
 
 const PKCE_STATE_KEY = 'folium.oauth.pkce';
+const CLIENT_ID_KEY = 'folium.oauth.clientId';
 
 export class AuthenticationError extends Error {
   constructor(message: string) {
@@ -30,6 +31,7 @@ export class UnsupportedAuthProviderError extends AuthenticationError {
 
 export interface GoogleAuthConfig {
   clientId: string;
+  clientSecret?: string;
   redirectUri: string;
   fetchFn?: typeof fetch;
   navigateFn?: (url: string) => void;
@@ -63,10 +65,13 @@ export class GoogleAuthProvider implements AuthenticationProvider {
   private readonly fetchFn: typeof fetch;
   private readonly navigateFn: (url: string) => void;
   private clientId: string;
+  private readonly clientSecret?: string;
   private readonly redirectUri: string;
 
   constructor(config: GoogleAuthConfig) {
-    this.clientId = config.clientId.trim();
+    const persistedClientId = this.getSessionStorage()?.getItem(CLIENT_ID_KEY) ?? '';
+    this.clientId = config.clientId.trim() || persistedClientId.trim();
+    this.clientSecret = config.clientSecret?.trim() || undefined;
     this.redirectUri = config.redirectUri;
     this.fetchFn = config.fetchFn ?? ((input, init) => fetch(input, init));
     this.navigateFn =
@@ -84,6 +89,14 @@ export class GoogleAuthProvider implements AuthenticationProvider {
 
   setClientId(clientId: string): void {
     this.clientId = clientId.trim();
+    const storage = this.getSessionStorage();
+    if (storage) {
+      if (this.clientId) {
+        storage.setItem(CLIENT_ID_KEY, this.clientId);
+      } else {
+        storage.removeItem(CLIENT_ID_KEY);
+      }
+    }
   }
 
   getClientId(): string {
@@ -156,13 +169,17 @@ export class GoogleAuthProvider implements AuthenticationProvider {
       throw new AuthenticationError('OAuth state mismatch. Sign-in aborted for security.');
     }
 
-    const body = new URLSearchParams({
+    const bodyParams: Record<string, string> = {
       client_id: this.clientId,
       code,
       code_verifier: pending.verifier,
       grant_type: 'authorization_code',
       redirect_uri: this.redirectUri,
-    });
+    };
+    if (this.clientSecret) {
+      bodyParams.client_secret = this.clientSecret;
+    }
+    const body = new URLSearchParams(bodyParams);
 
     const tokenRes = await this.fetchFn(GOOGLE_TOKEN_ENDPOINT, {
       method: 'POST',
@@ -224,20 +241,20 @@ export class GoogleAuthProvider implements AuthenticationProvider {
     const token = this.accessToken;
     this.accessToken = null;
     this.clearPendingPkce();
+    this.updateSession({ ...UNAUTHENTICATED_SESSION });
 
     if (token) {
-      try {
-        await this.fetchFn(GOOGLE_REVOKE_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token }).toString(),
-        });
-      } catch {
-        // Session is still cleared locally even if network revocation fails.
+      const res = await this.fetchFn(GOOGLE_REVOKE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }).toString(),
+      });
+      if (!res.ok) {
+        throw new AuthenticationError(
+          `Google token revocation failed (HTTP ${res.status}). Local session was cleared.`,
+        );
       }
     }
-
-    this.updateSession({ ...UNAUTHENTICATED_SESSION });
   }
 
   subscribe(listener: (session: AuthSession) => void): () => void {

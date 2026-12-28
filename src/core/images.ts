@@ -1,5 +1,5 @@
 import { getExtension, validateEntryName } from './filenames';
-import type { BinaryAsset, FileMetadata } from './models';
+import type { BinaryAsset, FileMetadata, FolderEntry } from './models';
 import { ROOT_FOLDER_ID, StorageProvider } from '@storage/providers';
 
 export const IMAGES_FOLDER_NAME = 'Images';
@@ -55,9 +55,27 @@ export async function uploadImageAsset(
   });
 }
 
-export function formatImageMarkdown(image: FileMetadata): string {
+export function getFolderDepth(
+  folderId: string | null | undefined,
+  folders: Pick<FolderEntry, 'id' | 'parentId'>[],
+): number {
+  if (!folderId || folderId === ROOT_FOLDER_ID) return 0;
+  const map = new Map(folders.map((f) => [f.id, f]));
+  let depth = 0;
+  let cursor: string | null = folderId;
+  while (cursor && cursor !== ROOT_FOLDER_ID && depth < 32) {
+    const folder = map.get(cursor);
+    if (!folder) break;
+    depth += 1;
+    cursor = folder.parentId;
+  }
+  return depth;
+}
+
+export function formatImageMarkdown(image: FileMetadata, noteFolderDepth = 0): string {
   const alt = image.name.replace(/\.[^.]+$/, '');
-  return `![${alt}](folium-img://${image.id})`;
+  const prefix = noteFolderDepth > 0 ? '../'.repeat(noteFolderDepth) : '';
+  return `![${alt}](${prefix}${IMAGES_FOLDER_NAME}/${image.name})`;
 }
 
 export function resolveImageMetadata(
@@ -85,7 +103,7 @@ export function removeImageReferencesFromMarkdown(
   const escapedId = image.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const escapedName = image.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(
-    `!\\[[^\\]]*\\]\\((?:folium-img://${escapedId}|(?:\\.?/)?(?:Images/)?${escapedName})\\)\\n?`,
+    `!\\[[^\\]]*\\]\\((?:folium-img://${escapedId}|(?:(?:\\.\\./)*\\.?/)?(?:Images/)?${escapedName})\\)\\n?`,
     'gi',
   );
   return source.replace(pattern, '');

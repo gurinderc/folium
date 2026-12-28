@@ -170,6 +170,14 @@ export class IndexedDbLocalProvider implements LocalFileProvider {
     await this.putByKey(STORES.binaries, fileId, new Uint8Array(data));
   }
 
+  async evictCachedContent(fileId: string): Promise<void> {
+    const db = await this.getDb();
+    const tx = db.transaction([STORES.texts, STORES.binaries], 'readwrite');
+    tx.objectStore(STORES.texts).delete(fileId);
+    tx.objectStore(STORES.binaries).delete(fileId);
+    await transactionDone(tx);
+  }
+
   async listPendingOperations(): Promise<PendingOperation[]> {
     const all = await this.getAll<PendingOperation>(STORES.pendingSync);
     return all.sort((a, b) => a.createdAt.localeCompare(b.createdAt));

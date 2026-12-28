@@ -13,8 +13,9 @@ export function AuthScreen({
   errorMessage,
 }: AuthScreenProps) {
   const [clientIdInput, setClientIdInput] = useState(authProvider.getClientId());
-  const [localError, setLocalError] = useState<string | null>(errorMessage ?? null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const visibleError = localError ?? errorMessage ?? null;
 
   const handleGoogleSignIn = async () => {
     setLocalError(null);
@@ -89,7 +90,7 @@ export function AuthScreen({
         </div>
       )}
 
-      {localError && (
+      {visibleError && (
         <p
           role="alert"
           style={{
@@ -101,7 +102,7 @@ export function AuthScreen({
             fontSize: '13px',
           }}
         >
-          {localError}
+          {visibleError}
         </p>
       )}
 

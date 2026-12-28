@@ -208,6 +208,7 @@ export class CacheManager {
         file.syncStatus === 'SYNCED';
 
       if (canEvict) {
+        await this.local.evictCachedContent?.(file.id);
         await this.local.saveFileMetadata({ ...file, cachedLocally: false });
         evicted += 1;
       }

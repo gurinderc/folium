@@ -160,4 +160,78 @@ describe('GoogleDriveProvider', () => {
     await drive.deleteFile('drive-md-1');
     expect(requests[requests.length - 1].bodyText).toBe(JSON.stringify({ trashed: true }));
   });
+
+  it('paginates listFilesInFolder across nextPageToken for >500 items', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      const token = url.searchParams.get('pageToken');
+      if (!token) {
+        return new Response(
+          JSON.stringify({
+            nextPageToken: 'page-2',
+            files: [
+              { id: 'f1', name: 'One.md', mimeType: 'text/markdown', modifiedTime: '2026-12-01T00:00:00Z' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          files: [
+            { id: 'f2', name: 'Two.md', mimeType: 'text/markdown', modifiedTime: '2026-12-01T00:00:00Z' },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const drive = new GoogleDriveProvider(createStubAuth('token-123'), fetchMock);
+    const items = await drive.listFilesInFolder('folder-1');
+    expect(items.map((i) => i.driveFileId)).toEqual(['f1', 'f2']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses resumable upload for files larger than 5 MB', async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method });
+
+      if (url.includes('uploadType=resumable') && method === 'POST') {
+        return new Response('', {
+          status: 200,
+          headers: { Location: 'https://upload.example.com/session-1' },
+        });
+      }
+      if (url === 'https://upload.example.com/session-1' && method === 'PUT') {
+        return new Response(
+          JSON.stringify({
+            id: 'big-img-1',
+            name: 'huge.png',
+            mimeType: 'image/png',
+            parents: ['folder-1'],
+            headRevisionId: 'rev-1',
+            modifiedTime: '2026-12-01T00:00:00Z',
+            size: String(5 * 1024 * 1024 + 10),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const drive = new GoogleDriveProvider(createStubAuth('token-123'), fetchMock);
+    const largePayload = new Uint8Array(5 * 1024 * 1024 + 10);
+    const result = await drive.createFile({
+      name: 'huge.png',
+      mimeType: 'image/png',
+      parentDriveId: 'folder-1',
+      content: largePayload,
+    });
+
+    expect(result.driveFileId).toBe('big-img-1');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'PUT']);
+  });
 });

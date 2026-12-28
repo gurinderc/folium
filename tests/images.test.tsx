@@ -111,7 +111,10 @@ describe('Image asset management & stable references', () => {
     fireEvent.click(insertBtn);
 
     const textarea = screen.getByLabelText('Note content') as HTMLTextAreaElement;
-    expect(textarea.value).toContain('![lagoon](folium-img://');
+    expect(textarea.value).toContain('![lagoon](Images/lagoon.jpg)');
+
+    // Inserting once should not repeat or duplicate across re-renders
+    expect(textarea.value.match(/!\[lagoon\]/g)).toHaveLength(1);
 
     // Open separate image viewer
     fireEvent.click(screen.getByRole('button', { name: 'View' }));

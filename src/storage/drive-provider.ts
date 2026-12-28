@@ -8,6 +8,7 @@ import type {
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const RESUMABLE_UPLOAD_THRESHOLD_BYTES = 5 * 1024 * 1024;
 
 const FILE_FIELDS =
   'id,name,mimeType,parents,headRevisionId,modifiedTime,size,trashed';
@@ -128,16 +129,28 @@ export class GoogleDriveProvider implements RemoteDriveProvider {
         ? `'${escapeDriveQueryValue(parentDriveId)}' in parents`
         : `'root' in parents`,
     ];
-    const params = new URLSearchParams({
-      q: clauses.join(' and '),
-      fields: `files(${FILE_FIELDS})`,
-      orderBy: 'name',
-      pageSize: '200',
-    });
+    const results: DriveFolderRef[] = [];
+    let pageToken: string | undefined;
 
-    const res = await this.request(`${DRIVE_API_BASE}/files?${params.toString()}`);
-    const data = (await res.json()) as { files?: DriveApiFileJson[] };
-    return (data.files ?? []).map(toFolderRef);
+    do {
+      const params = new URLSearchParams({
+        q: clauses.join(' and '),
+        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        orderBy: 'name',
+        pageSize: '200',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const res = await this.request(`${DRIVE_API_BASE}/files?${params.toString()}`);
+      const data = (await res.json()) as {
+        files?: DriveApiFileJson[];
+        nextPageToken?: string;
+      };
+      results.push(...(data.files ?? []).map(toFolderRef));
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+
+    return results;
   }
 
   async createFolder(name: string, parentDriveId: string | null): Promise<DriveFolderRef> {
@@ -181,15 +194,28 @@ export class GoogleDriveProvider implements RemoteDriveProvider {
 
   async listFilesInFolder(folderDriveId: string): Promise<RemoteFileRecord[]> {
     const q = `'${escapeDriveQueryValue(folderDriveId)}' in parents and trashed = false`;
-    const params = new URLSearchParams({
-      q,
-      fields: `files(${FILE_FIELDS})`,
-      orderBy: 'name',
-      pageSize: '500',
-    });
-    const res = await this.request(`${DRIVE_API_BASE}/files?${params.toString()}`);
-    const data = (await res.json()) as { files?: DriveApiFileJson[] };
-    return (data.files ?? []).map(toRemoteRecord);
+    const results: RemoteFileRecord[] = [];
+    let pageToken: string | undefined;
+
+    do {
+      const params = new URLSearchParams({
+        q,
+        fields: `nextPageToken,files(${FILE_FIELDS})`,
+        orderBy: 'name',
+        pageSize: '500',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const res = await this.request(`${DRIVE_API_BASE}/files?${params.toString()}`);
+      const data = (await res.json()) as {
+        files?: DriveApiFileJson[];
+        nextPageToken?: string;
+      };
+      results.push(...(data.files ?? []).map(toRemoteRecord));
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+
+    return results;
   }
 
   async getFileMetadata(driveFileId: string): Promise<RemoteFileRecord | null> {
@@ -216,18 +242,85 @@ export class GoogleDriveProvider implements RemoteDriveProvider {
     return new Uint8Array(buffer);
   }
 
+  async generateIds(count = 1): Promise<string[]> {
+    const params = new URLSearchParams({
+      count: String(count),
+      space: 'drive',
+    });
+    const res = await this.request(`${DRIVE_API_BASE}/files/generateIds?${params.toString()}`);
+    const data = (await res.json()) as { ids?: string[] };
+    return data.ids ?? [];
+  }
+
+  private async uploadResumable(params: {
+    method: 'POST' | 'PATCH';
+    url: string;
+    metadata: Record<string, unknown>;
+    mimeType: string;
+    content: Uint8Array;
+  }): Promise<RemoteFileRecord> {
+    const initRes = await this.request(params.url, {
+      method: params.method,
+      headers: {
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': params.mimeType,
+        'X-Upload-Content-Length': String(params.content.byteLength),
+      },
+      body: JSON.stringify(params.metadata),
+    });
+
+    const uploadUrl = initRes.headers.get('Location');
+    if (!uploadUrl) {
+      throw new DriveApiError('Drive resumable upload did not return a session Location.', 500);
+    }
+
+    const putRes = await this.fetchFn(uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': params.mimeType },
+      body: params.content as unknown as BodyInit,
+    });
+    if (!putRes.ok) {
+      const detail = await putRes.text().catch(() => '');
+      throw new DriveApiError(
+        `Google Drive resumable upload failed (HTTP ${putRes.status})${detail ? `: ${detail}` : ''}`,
+        putRes.status,
+      );
+    }
+    return toRemoteRecord((await putRes.json()) as DriveApiFileJson);
+  }
+
   async createFile(params: {
+    id?: string;
     name: string;
     mimeType: string;
     parentDriveId: string;
     content: Uint8Array;
   }): Promise<RemoteFileRecord> {
-    const { body, contentType } = buildMultipartBody(
-      {
-        name: params.name,
+    const metadata: Record<string, unknown> = {
+      name: params.name,
+      mimeType: params.mimeType,
+      parents: [params.parentDriveId],
+    };
+    if (params.id) {
+      metadata.id = params.id;
+    }
+
+    if (params.content.byteLength > RESUMABLE_UPLOAD_THRESHOLD_BYTES) {
+      const query = new URLSearchParams({
+        uploadType: 'resumable',
+        fields: FILE_FIELDS,
+      });
+      return this.uploadResumable({
+        method: 'POST',
+        url: `${DRIVE_UPLOAD_BASE}/files?${query.toString()}`,
+        metadata,
         mimeType: params.mimeType,
-        parents: [params.parentDriveId],
-      },
+        content: params.content,
+      });
+    }
+
+    const { body, contentType } = buildMultipartBody(
+      metadata,
       params.mimeType,
       params.content,
     );
@@ -266,10 +359,21 @@ export class GoogleDriveProvider implements RemoteDriveProvider {
     const encodedId = encodeURIComponent(params.driveFileId);
 
     if (params.content !== undefined) {
+      const contentMime = params.mimeType ?? 'application/octet-stream';
+      if (params.content.byteLength > RESUMABLE_UPLOAD_THRESHOLD_BYTES) {
+        query.set('uploadType', 'resumable');
+        return this.uploadResumable({
+          method: 'PATCH',
+          url: `${DRIVE_UPLOAD_BASE}/files/${encodedId}?${query.toString()}`,
+          metadata,
+          mimeType: contentMime,
+          content: params.content,
+        });
+      }
       query.set('uploadType', 'multipart');
       const { body, contentType } = buildMultipartBody(
         metadata,
-        params.mimeType ?? 'application/octet-stream',
+        contentMime,
         params.content,
       );
       const res = await this.request(

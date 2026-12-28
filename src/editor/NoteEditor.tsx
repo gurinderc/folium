@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   formatImageMarkdown,
+  getFolderDepth,
   resolveImageMetadata,
   uploadImageAsset,
 } from '@core/images';
@@ -17,6 +18,7 @@ interface NoteEditorProps {
   storage: StorageProvider;
   fileId: string;
   refreshToken?: number;
+  assetsRefreshToken?: number;
   insertImageRequest?: { image: FileMetadata; seq: number } | null;
   onBack: () => void;
   onDocumentSaved: (metadata: FileMetadata) => void;
@@ -31,6 +33,7 @@ export function NoteEditor({
   storage,
   fileId,
   refreshToken = 0,
+  assetsRefreshToken = 0,
   insertImageRequest,
   onBack,
   onDocumentSaved,
@@ -53,19 +56,31 @@ export function NoteEditor({
   const activeFileIdRef = useRef(fileId);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const allFilesRef = useRef<FileMetadata[]>([]);
+  const folderDepthRef = useRef(0);
+  const lastInsertedSeqRef = useRef<number | null>(null);
 
   const persistNow = useCallback(
     async (targetFileId: string, nextContent: string) => {
       if (!dirtyRef.current) return;
-      setSavePhase('saving');
-      setErrorMessage(null);
+      const savingContent = nextContent;
+      if (activeFileIdRef.current === targetFileId) {
+        setSavePhase('saving');
+        setErrorMessage(null);
+      }
       try {
-        const updated = await storage.updateTextDocument(targetFileId, nextContent);
+        const updated = await storage.updateTextDocument(targetFileId, savingContent);
         if (activeFileIdRef.current === targetFileId) {
           setMetadata(updated.metadata);
-          dirtyRef.current = false;
-          setSavePhase('saved');
           onDocumentSaved(updated.metadata);
+          // Only clear dirty if no newer keystrokes arrived while the save was in flight.
+          if (latestContentRef.current === savingContent) {
+            dirtyRef.current = false;
+            setSavePhase('saved');
+          } else {
+            dirtyRef.current = true;
+            setSavePhase('dirty');
+            void persistNow(targetFileId, latestContentRef.current);
+          }
         }
       } catch (err) {
         if (activeFileIdRef.current === targetFileId) {
@@ -77,14 +92,20 @@ export function NoteEditor({
     [storage, onDocumentSaved],
   );
 
-  // Load local image object URLs for embedded Markdown previews.
+  // Load local image object URLs for embedded Markdown previews (only when assets or file change).
   useEffect(() => {
     let active = true;
     const createdUrls: string[] = [];
 
     async function loadImageUrls() {
-      const files = await storage.listAllFiles();
+      const [files, folders] = await Promise.all([
+        storage.listAllFiles(),
+        storage.listAllFolders(),
+      ]);
       allFilesRef.current = files;
+      const currentMeta = files.find((f) => f.id === fileId);
+      folderDepthRef.current = getFolderDepth(currentMeta?.parentId, folders);
+
       const images = files.filter((f) => f.kind === 'image');
       const nextMap: Record<string, string> = {};
       for (const img of images) {
@@ -112,7 +133,7 @@ export function NoteEditor({
         URL.revokeObjectURL(url);
       }
     };
-  }, [storage, refreshToken, fileId]);
+  }, [storage, assetsRefreshToken, fileId]);
 
   useEffect(() => {
     activeFileIdRef.current = fileId;
@@ -123,10 +144,10 @@ export function NoteEditor({
     setRedoStack([]);
 
     let cancelled = false;
-    storage
-      .readTextDocument(fileId)
-      .then((doc) => {
+    Promise.all([storage.readTextDocument(fileId), storage.listAllFolders()])
+      .then(([doc, folders]) => {
         if (cancelled) return;
+        folderDepthRef.current = getFolderDepth(doc.metadata.parentId, folders);
         setMetadata(doc.metadata);
         setContent(doc.content);
         latestContentRef.current = doc.content;
@@ -147,8 +168,40 @@ export function NoteEditor({
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      if (dirtyRef.current) {
+        const pendingContent = latestContentRef.current;
+        dirtyRef.current = false;
+        void storage.updateTextDocument(fileId, pendingContent).catch(() => {});
+      }
     };
   }, [fileId, storage]);
+
+  // Reload open note when external updates (e.g., sync) arrive, unless user has unsaved edits.
+  useEffect(() => {
+    if (refreshToken === 0) return;
+    let cancelled = false;
+    storage
+      .readTextDocument(fileId)
+      .then((doc) => {
+        if (cancelled || activeFileIdRef.current !== fileId) return;
+        if (!dirtyRef.current) {
+          setMetadata(doc.metadata);
+          if (doc.content !== latestContentRef.current) {
+            setContent(doc.content);
+            latestContentRef.current = doc.content;
+          }
+          setSavePhase('saved');
+        } else if (doc.metadata.syncStatus === 'CONFLICT') {
+          setMetadata(doc.metadata);
+        }
+      })
+      .catch(() => {
+        // File may have been deleted remotely; parent handles closing.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId, storage, refreshToken]);
 
   const scheduleAutoSave = useCallback(
     (next: string) => {
@@ -194,8 +247,15 @@ export function NoteEditor({
   );
 
   useEffect(() => {
-    if (insertImageRequest && metadata?.kind === 'markdown') {
-      insertSnippetAtCursor(`${formatImageMarkdown(insertImageRequest.image)}\n`);
+    if (
+      insertImageRequest &&
+      metadata?.kind === 'markdown' &&
+      insertImageRequest.seq !== lastInsertedSeqRef.current
+    ) {
+      lastInsertedSeqRef.current = insertImageRequest.seq;
+      insertSnippetAtCursor(
+        `${formatImageMarkdown(insertImageRequest.image, folderDepthRef.current)}\n`,
+      );
     }
   }, [insertImageRequest, metadata?.kind, insertSnippetAtCursor]);
 
@@ -250,7 +310,9 @@ export function NoteEditor({
         mimeType: file.type || undefined,
         data,
       });
-      insertSnippetAtCursor(`${formatImageMarkdown(uploaded.metadata)}\n`);
+      insertSnippetAtCursor(
+        `${formatImageMarkdown(uploaded.metadata, folderDepthRef.current)}\n`,
+      );
       onAssetsChanged?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to attach image.');
@@ -418,6 +480,9 @@ export function NoteEditor({
           </button>
           <button type="button" className="btn btn-sm" onClick={() => handleFormat('h3')}>
             H3
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => handleFormat('h4')}>
+            H4
           </button>
           <button type="button" className="btn btn-sm" onClick={() => handleFormat('bold')}>
             Bold

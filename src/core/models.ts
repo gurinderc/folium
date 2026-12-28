@@ -78,6 +78,7 @@ export interface ConflictCopy {
   remoteModifiedTime: string;
   detectedAt: string;
   remoteRevisionId: string | null;
+  remoteDeleted?: boolean;
 }
 
 export type PendingOpType = 'CREATE' | 'UPDATE' | 'RENAME' | 'MOVE' | 'DELETE';

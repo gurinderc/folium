@@ -103,6 +103,8 @@ export class LocalFirstStorageService implements StorageProvider {
     entityId: string,
     opType: PendingOpType,
   ): Promise<void> {
+    // Coalesce pending operations per entity so repeated autosaves don't inflate the queue.
+    await this.local.clearPendingForEntity(entityId);
     await this.local.enqueuePendingOperation({
       id: generateId(),
       entityType,
@@ -377,13 +379,12 @@ export class LocalFirstStorageService implements StorageProvider {
     if (!existing || existing.deleted) {
       throw new StorageNotFoundError(`File "${fileId}" not found.`);
     }
-    const newParent = await this.ensureParentExists(newParentId);
+    await this.ensureParentExists(newParentId);
     await this.assertUniqueNameInFolder(newParentId, existing.name, fileId);
 
     const updated: FileMetadata = {
       ...existing,
       parentId: newParentId,
-      driveParentId: newParent.driveFolderId,
       localModifiedTime: nowIso(),
       syncStatus: 'PENDING_UPLOAD',
     };
